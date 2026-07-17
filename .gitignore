@@ -1,0 +1,5 @@
+node_modules
+dist
+
+# Generated at build time by scripts/bake-roads.mjs — edit design/roads.svg instead
+src/roads.data.json

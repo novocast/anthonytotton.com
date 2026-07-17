@@ -1,0 +1,18 @@
+{
+  "name": "anthonytotton.com",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "bake": "node scripts/bake-roads.mjs",
+    "dev": "node scripts/bake-roads.mjs && vite",
+    "build": "node scripts/bake-roads.mjs && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "three": "^0.170.0"
+  },
+  "devDependencies": {
+    "vite": "^6.0.0"
+  }
+}
