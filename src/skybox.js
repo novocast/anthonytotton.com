@@ -15,11 +15,16 @@ import { createCloudTexture, createSunTexture, createCloudNoiseTexture } from '.
 // the horizon, off to the right of the city as seen from the start ridge.
 export const SUN_POSITION = new THREE.Vector3(430, 130, -880);
 
+// The dome's horizon band colour, shared with scene fog (main.js) so distant
+// terrain fades into the same colour as the sky behind it instead of a duller
+// wash seaming the skyline.
+export const HORIZON_FOG_COLOR = new THREE.Color(0xff9a4a);
+
 function skyDome() {
   const uniforms = {
     topColor:    { value: new THREE.Color(0x27314e) }, // dusky slate zenith
     midColor:    { value: new THREE.Color(0x6b5a6e) }, // warm mauve mid sky
-    horizonColor:{ value: new THREE.Color(0xff9a4a) }, // burning orange horizon
+    horizonColor:{ value: HORIZON_FOG_COLOR.clone() }, // burning orange horizon
     sunDir:      { value: SUN_POSITION.clone().normalize() },
     sunColor:    { value: new THREE.Color(0xffc890) },
     cloudTex:    { value: createCloudNoiseTexture() },
@@ -77,10 +82,19 @@ function skyDome() {
         }
 
         // Warm glow around the sun, dimmed where cloud covers it.
-        col += sunColor * pow(d, 260.0) * 1.2 * (1.0 - cover);        // core
         col += sunColor * pow(d, 8.0) * 0.40 * (1.0 - cover * 0.6);    // halo
         // Lift the whole sky near the horizon on the sun's side.
         col += sunColor * pow(d, 3.0) * 0.18 * (1.0 - h);
+
+        // This shader writes straight to gl_FragColor and never runs through
+        // the renderer's tonemapping (that only applies to materials whose
+        // fragment shader includes <tonemapping_fragment>), so left alone the
+        // halo/horizon terms above push huge swaths of raw color past 1.0 and
+        // bloom picks up the whole sky. Compress the base sky first, then add
+        // the sun disc on top so only that tight highlight can spike hot
+        // enough to bloom.
+        col = col / (col + vec3(1.0));
+        col += sunColor * pow(d, 260.0) * 1.2 * (1.0 - cover);         // core
 
         gl_FragColor = vec4(col, 1.0);
       }
@@ -97,7 +111,7 @@ function cloudLayer(scene) {
   const tex = createCloudTexture();
   // The dome's baked deck now carries the drama; sprites just add drift/parallax.
   const clouds = [];
-  const COUNT = 14;
+  const COUNT = 20;
   const SPREAD = 1700;     // horizontal half-extent clouds roam over
   const BASE_Z = -420;     // biased toward the town
   // Sunset palette: mostly brooding slate, some warm-lit, a few burning bright.
@@ -114,7 +128,7 @@ function cloudLayer(scene) {
       map: tex,
       color: tintPool[Math.floor(Math.random() * tintPool.length)],
       transparent: true,
-      opacity: 0.55 + Math.random() * 0.35,
+      opacity: 0.78 + Math.random() * 0.22,
       depthWrite: false,
       fog: false,
     });

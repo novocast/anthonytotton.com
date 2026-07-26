@@ -5,8 +5,11 @@
   "type": "module",
   "scripts": {
     "bake": "node scripts/bake-roads.mjs",
-    "dev": "node scripts/bake-roads.mjs && vite",
-    "build": "node scripts/bake-roads.mjs && vite build",
+    "contours": "node scripts/bake-contours.mjs",
+    "bake:bridge": "node scripts/bake-bridge.mjs",
+    "check-gradient": "node scripts/check-gradient.mjs",
+    "dev": "node scripts/bake-roads.mjs && node scripts/bake-bridge.mjs && vite",
+    "build": "node scripts/bake-roads.mjs && node scripts/bake-bridge.mjs && vite build",
     "preview": "vite preview"
   },
   "dependencies": {

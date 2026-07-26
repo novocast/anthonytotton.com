@@ -66,9 +66,9 @@ export class DrivingControls {
     if (dt > 0.1) dt = 0.1; // clamp to avoid physics explosions
 
     const speed = car.userData.speed ?? 0;
-    const maxSpeed = 25;
-    const acceleration = 30;
-    const braking = 35;
+    const maxSpeed = 44.4; // 160 km/h
+    const acceleration = 53;
+    const braking = 62;
     const friction = 10;
     const turnSpeed = 2.5;
 

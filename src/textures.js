@@ -598,15 +598,31 @@ export function createCloudTexture() {
   canvas.height = size;
   const ctx = canvas.getContext('2d');
 
-  // Build a lumpy cloud from several overlapping soft radial blobs.
-  const blobs = 14;
-  for (let i = 0; i < blobs; i++) {
-    const cx = size * (0.25 + Math.random() * 0.5);
-    const cy = size * (0.4 + Math.random() * 0.35);
-    const r = size * (0.10 + Math.random() * 0.18);
+  // Build a lumpy cloud from several overlapping radial blobs. A first pass of
+  // denser, more opaque lumps lays down a solid body (strong silhouette), then
+  // a second pass of softer puffs feathers the edges so it still melts into sky.
+  const body = 20;
+  for (let i = 0; i < body; i++) {
+    const cx = size * (0.22 + Math.random() * 0.56);
+    const cy = size * (0.4 + Math.random() * 0.32);
+    const r = size * (0.12 + Math.random() * 0.16);
     const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
-    g.addColorStop(0, 'rgba(255,255,255,0.55)');
-    g.addColorStop(0.5, 'rgba(255,255,255,0.28)');
+    g.addColorStop(0, 'rgba(255,255,255,0.92)');
+    g.addColorStop(0.45, 'rgba(255,255,255,0.62)');
+    g.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  const wisps = 12;
+  for (let i = 0; i < wisps; i++) {
+    const cx = size * (0.15 + Math.random() * 0.7);
+    const cy = size * (0.35 + Math.random() * 0.42);
+    const r = size * (0.16 + Math.random() * 0.2);
+    const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
+    g.addColorStop(0, 'rgba(255,255,255,0.34)');
+    g.addColorStop(0.5, 'rgba(255,255,255,0.16)');
     g.addColorStop(1, 'rgba(255,255,255,0)');
     ctx.fillStyle = g;
     ctx.beginPath();
@@ -620,8 +636,9 @@ export function createCloudTexture() {
 }
 
 /**
- * A cheap sky CubeTexture matching the daytime dome (blue zenith → warm haze),
- * used as an environment map so the river reflects a believable sky.
+ * A cheap sky CubeTexture matching the SUNSET dome (slate zenith → mauve mid →
+ * burning-orange horizon, in step with src/skybox.js), used as an environment
+ * map so the river reflects the same golden-hour sky it sits beneath.
  */
 export function createSkyEnvMap() {
   const S = 128;
@@ -632,23 +649,104 @@ export function createSkyEnvMap() {
     return c;
   };
 
-  // Side faces: vertical gradient, blue up top to warm cream at the horizon.
+  // Side faces: vertical gradient echoing the dome — dusky slate zenith down
+  // through warm mauve to the burning orange horizon the water should catch.
   const side = () => faceCanvas((ctx) => {
     const g = ctx.createLinearGradient(0, 0, 0, S);
-    g.addColorStop(0, '#3f79c4');
-    g.addColorStop(0.5, '#8fb8e6');
-    g.addColorStop(0.82, '#d8e2e0');
-    g.addColorStop(1, '#f3e2c4');
+    g.addColorStop(0, '#27314e');    // dusky slate zenith
+    g.addColorStop(0.5, '#6b5a6e');  // warm mauve mid sky
+    g.addColorStop(0.8, '#c56a3e');  // deepening amber
+    g.addColorStop(1, '#ff9a4a');    // burning orange horizon
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, S, S);
   });
-  const top = () => faceCanvas((ctx) => { ctx.fillStyle = '#2f6fc4'; ctx.fillRect(0, 0, S, S); });
-  const bottom = () => faceCanvas((ctx) => { ctx.fillStyle = '#8a97a0'; ctx.fillRect(0, 0, S, S); });
+  const top = () => faceCanvas((ctx) => { ctx.fillStyle = '#27314e'; ctx.fillRect(0, 0, S, S); });
+  const bottom = () => faceCanvas((ctx) => { ctx.fillStyle = '#241d2a'; ctx.fillRect(0, 0, S, S); });
 
   const tex = new THREE.CubeTexture([side(), side(), top(), bottom(), side(), side()]);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
   return tex;
+}
+
+/**
+ * Soft sun-glitter streak — a long, narrow warm smear bright down its centre
+ * line and fading to nothing at both ends and edges. Laid flat on the river as
+ * an additive plane, it fakes the low sun's reflection scattering off the
+ * ripples (see the glitter plane in water.js). No per-frame shader cost.
+ */
+export function createSunGlitterTexture() {
+  const W = 64, H = 512;      // narrow × long: U across the streak, V along it
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, W, H);
+
+  const img = ctx.getImageData(0, 0, W, H);
+  for (let y = 0; y < H; y++) {
+    // Along the streak: bright in the middle, easing out at both tips.
+    const v = y / (H - 1);
+    const along = Math.pow(Math.sin(v * Math.PI), 0.7);
+    for (let x = 0; x < W; x++) {
+      // Across the streak: a tight hot core with soft shoulders.
+      const u = (x / (W - 1)) * 2 - 1;           // -1..1
+      const across = Math.exp(-u * u * 7.0);
+      // Broken up along its length so it reads as scattered glints, not a bar.
+      const sparkle = 0.75 + 0.25 * Math.sin(v * 90.0) * Math.sin(v * 37.0);
+      const a = Math.max(0, Math.min(1, along * across * sparkle));
+      const i = (y * W + x) * 4;
+      img.data[i] = 255;                 // warm white core
+      img.data[i + 1] = 210 + 40 * across | 0;
+      img.data[i + 2] = 150;
+      img.data[i + 3] = (a * 255) | 0;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+/**
+ * Tiny dark bird silhouette — a gull chevron drawn as two tapering strokes on a
+ * transparent background. Read against the bright sky at distance it needs no
+ * detail; the shape alone sells "bird". Used on the circling sprites in birds.js.
+ */
+export function createBirdTexture() {
+  const S = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = S;
+  canvas.height = S;
+  const ctx = canvas.getContext('2d');
+
+  ctx.strokeStyle = '#000';
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  // Two wings meeting at the body: a shallow "M" / gull chevron. Slight droop at
+  // the tips so it reads as a soaring bird rather than a sharp arrow.
+  const cx = S / 2;
+  const cy = S * 0.42;
+  ctx.lineWidth = 5;
+  ctx.beginPath();
+  ctx.moveTo(6, cy + 8);              // left wingtip
+  ctx.quadraticCurveTo(S * 0.28, cy - 9, cx, cy); // up to the body
+  ctx.quadraticCurveTo(S * 0.72, cy - 9, S - 6, cy + 8); // and out to the right tip
+  ctx.stroke();
+
+  // A stubby body/head so the join isn't a bare point.
+  ctx.lineWidth = 6;
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - 2);
+  ctx.lineTo(cx, cy + 7);
+  ctx.stroke();
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
 }
 
 /**
@@ -699,6 +797,162 @@ export function createWaterNormalTexture() {
   texture.wrapS = THREE.RepeatWrapping;
   texture.wrapT = THREE.RepeatWrapping;
   return texture;
+}
+
+/**
+ * Warehouse brick facade with a row of arched loading-bay recesses — used on
+ * the instanced quayside warehouse row (see buildWarehouseArches in
+ * water.js). The "recess" is a shading illusion: the arch shapes are painted
+ * darker in the colour map, and a matching grayscale bumpMap sinks them so
+ * the low sun catches a real shadow line around each one. There is no literal
+ * alpha cutout — these are solid instanced boxes with nothing behind the
+ * facade to see through to.
+ * @returns {{ map: THREE.CanvasTexture, bumpMap: THREE.CanvasTexture }}
+ */
+export function createWarehouseArchTexture() {
+  const W = 256, H = 320;
+
+  // Shared arch geometry (three bays across the facade, tall & round-headed —
+  // the classic quayside loading-bay silhouette).
+  const arches = [0, 1, 2].map((i) => ({
+    cx: W * (0.2 + i * 0.3),
+    topY: H * 0.4,
+    botY: H * 0.94,
+    w: W * 0.2,
+  }));
+  const drawArchPath = (ctx, a) => {
+    const r = a.w / 2;
+    ctx.beginPath();
+    ctx.moveTo(a.cx - r, a.botY);
+    ctx.lineTo(a.cx - r, a.topY + r);
+    ctx.arc(a.cx, a.topY + r, r, Math.PI, 0);
+    ctx.lineTo(a.cx + r, a.botY);
+    ctx.closePath();
+  };
+
+  // Colour map: warm brick base, coursing lines, darkened arch recesses.
+  const colorCanvas = document.createElement('canvas');
+  colorCanvas.width = W; colorCanvas.height = H;
+  {
+    const ctx = colorCanvas.getContext('2d');
+    ctx.fillStyle = '#8a5240';
+    ctx.fillRect(0, 0, W, H);
+    // Brick coursing: faint horizontal lines + a light/dark speckle for texture.
+    ctx.strokeStyle = 'rgba(0,0,0,0.12)';
+    ctx.lineWidth = 1;
+    for (let y = 8; y < H; y += 9) {
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(W, y);
+      ctx.stroke();
+    }
+    for (let i = 0; i < 3000; i++) {
+      const x = Math.random() * W, y = Math.random() * H;
+      const shade = Math.random() < 0.5 ? 'rgba(0,0,0,0.08)' : 'rgba(255,220,190,0.06)';
+      ctx.fillStyle = shade;
+      ctx.fillRect(x, y, 2 + Math.random() * 3, 1 + Math.random() * 2);
+    }
+    // Arch recesses: dark, slightly warm — like looking into a shadowed bay.
+    for (const a of arches) {
+      drawArchPath(ctx, a);
+      ctx.fillStyle = '#241512';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(0,0,0,0.4)';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+    }
+    // A soft eaves line along the top.
+    ctx.fillStyle = 'rgba(0,0,0,0.15)';
+    ctx.fillRect(0, 0, W, 6);
+  }
+
+  // Bump map: flat mid-grey field, arches sunk dark so the recess actually
+  // reads as depth under raking light (same idiom as createRoadBumpTexture).
+  const bumpCanvas = document.createElement('canvas');
+  bumpCanvas.width = W; bumpCanvas.height = H;
+  {
+    const ctx = bumpCanvas.getContext('2d');
+    ctx.fillStyle = '#808080';
+    ctx.fillRect(0, 0, W, H);
+    for (const a of arches) {
+      drawArchPath(ctx, a);
+      ctx.fillStyle = '#202020'; // recessed
+      ctx.fill();
+    }
+  }
+
+  const map = new THREE.CanvasTexture(colorCanvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  const bumpMap = new THREE.CanvasTexture(bumpCanvas);
+
+  return { map, bumpMap };
+}
+
+/**
+ * Viaduct spandrel-wall texture (task 13): a masonry-coloured field with a
+ * semicircular arch punched fully transparent and a lighter voussoir ring
+ * left standing around its edge. Used on the alpha-cut plane that fills each
+ * bay of the bridge approach viaducts — one texture, reused across every bay
+ * of every viaduct via InstancedMesh, so the arch look costs nothing extra
+ * per bay. Unlike createWarehouseArchTexture (a painted recess, still solid),
+ * here the opening is REAL alpha=0 so the arch actually reads as open air
+ * between the piers when seen from a low angle.
+ */
+export function createViaductArchTexture() {
+  const W = 256, H = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = W; canvas.height = H;
+  const ctx = canvas.getContext('2d');
+
+  // Masonry field: the same warm stone as the pier/parapet material (0x7d7568),
+  // with faint coursing lines and a light/dark speckle so it doesn't read as a
+  // flat colour up close.
+  ctx.fillStyle = '#7d7568';
+  ctx.fillRect(0, 0, W, H);
+  ctx.strokeStyle = 'rgba(0,0,0,0.12)';
+  ctx.lineWidth = 1;
+  for (let y = 6; y < H; y += 10) {
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(W, y);
+    ctx.stroke();
+  }
+  for (let i = 0; i < 2200; i++) {
+    const x = Math.random() * W, y = Math.random() * H;
+    ctx.fillStyle = Math.random() < 0.5 ? 'rgba(0,0,0,0.08)' : 'rgba(255,240,220,0.06)';
+    ctx.fillRect(x, y, 2 + Math.random() * 3, 1 + Math.random() * 2);
+  }
+
+  // Voussoir ring: a lighter stone arch shape drawn slightly LARGER than the
+  // eventual opening, filled solid. The smaller opening is punched out of it
+  // afterward, leaving this as a highlighted ring framing the hole — the same
+  // two-radius trick as a real arch's ring of wedge-shaped stones.
+  const cx = W / 2, springY = H * 0.55;
+  const rOuter = W * 0.40, rInner = W * 0.32;
+  const archPath = (r) => {
+    ctx.beginPath();
+    ctx.moveTo(cx - r, H);
+    ctx.lineTo(cx - r, springY);
+    ctx.arc(cx, springY, r, Math.PI, 0);
+    ctx.lineTo(cx + r, H);
+    ctx.closePath();
+  };
+  archPath(rOuter);
+  ctx.fillStyle = '#a89a86';
+  ctx.fill();
+
+  // Punch the actual opening: destination-out clears alpha to 0 wherever this
+  // smaller path is filled, leaving the ring (drawn at rOuter, just now) intact
+  // around it.
+  ctx.save();
+  ctx.globalCompositeOperation = 'destination-out';
+  archPath(rInner);
+  ctx.fill();
+  ctx.restore();
+
+  const map = new THREE.CanvasTexture(canvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  return map;
 }
 
 /**

@@ -343,7 +343,7 @@ export async function upgradeCarModel(car, renderer) {
   const redMat = overrides.RedLens;
   const reverseMat = overrides.ReverseLens;
   const POD_OPEN = 0.55; // radians
-  const state = { headlightsOn: false, podAngle: 0, braking: false, reversing: false };
+  const state = { headlightsOn: true, podAngle: 0, braking: false, reversing: false };
   car.userData.fx = {
     toggleHeadlights() {
       state.headlightsOn = !state.headlightsOn;

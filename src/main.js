@@ -1,13 +1,22 @@
 import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { VignetteShader } from 'three/addons/shaders/VignetteShader.js';
 import { createCar, upgradeCarModel } from './car.js';
-import { createSky, SUN_POSITION } from './skybox.js';
+import { createSky, SUN_POSITION, HORIZON_FOG_COLOR } from './skybox.js';
 import { createEnvironment } from './environment.js';
 import { createWater } from './water.js';
+import { createBirds } from './birds.js';
 import { buildRoads, ROAD_LIFT } from './roads.js';
 import { DrivingControls } from './controls.js';
 import { loadFont } from './text3d.js';
-import { createLinks, createDomainText, animateLinks, linkObjects } from './links.js';
+import { createDomainText, linkObjects } from './links.js';
 import { createMinimap } from './minimap.js';
+import { createHud } from './hud.js';
+import { createFullMap } from './fullmap.js';
 import { createTireEffects } from './effects.js';
 import {
   terrainHeight,
@@ -15,19 +24,36 @@ import {
   groundHeight,
   bridgeSurfaceHeight,
   bridgeWeight,
+  onBridgeRoadway,
   normalFromHeight,
-  BRIDGE_X,
-  BRIDGE_HALF_X,
+  waterSurfaceY,
+  START_X,
+  START_Z,
 } from './terrain.js';
+
+// Task 12: groundHeight() now plunges to a riverbed 4m under the water surface
+// (see the gorge-floor comment where this is used, in animate()). Clamp it so
+// the car treats the water as a floor rather than visibly sinking below it.
+//
+// The clamp must be waterSurfaceY(x), NOT the WATER_Y constant: the river now
+// falls west-to-east (-8 in the headwater, -18.5 across the town, -24 at the
+// estuary). A fixed -19.5 floor would have held the car 4.5m ABOVE the eastern
+// water surface — driving on air — and 11.5m BELOW the western one.
+function clampedGroundHeight(x, z) {
+  return Math.max(groundHeight(x, z), waterSurfaceY(x) - 1);
+}
 
 // --- Scene setup ---
 const scene = new THREE.Scene();
-// Warm sunset haze — tuned to the sky's horizon glow. The far plane is pushed
-// way out so the city (now ~800m off, seen from the start ridge) stays visible,
-// dissolving into golden atmosphere instead of being cut off.
-scene.fog = new THREE.Fog(0xe8a877, 140, 1300);
+// Exponential-squared fog: physically much closer to real aerial perspective
+// than a linear near/far ramp. It compresses distant contrast asymptotically —
+// so a skyline 2km out reads as hazy-but-present rather than being erased by a
+// hard far plane. Draw distance is now bounded by LOD, not by fog. Colour
+// shared with the sky dome's horizon band so distant terrain fades to the
+// same colour as the sky behind it.
+scene.fog = new THREE.FogExp2(HORIZON_FOG_COLOR, 0.00055);
 
-const camera = new THREE.PerspectiveCamera(65, window.innerWidth / window.innerHeight, 0.1, 4000);
+const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 4000);
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setSize(window.innerWidth, window.innerHeight);
@@ -37,6 +63,27 @@ renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.05;
 document.body.appendChild(renderer.domElement);
+
+// --- Post-processing: bloom for the sun/tail lights, subtle vignette ---
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloomPass = new UnrealBloomPass(
+  new THREE.Vector2(window.innerWidth, window.innerHeight),
+  0.4,  // strength
+  0.35, // radius
+  0.9,  // threshold — sky now tonemaps itself before the sun core is added
+        // (see skybox.js), so only the sun disc, bulbs and tail lights clear this
+);
+composer.addPass(bloomPass);
+const vignettePass = new ShaderPass(VignetteShader);
+// darkness mixes toward (1 - darkness), so this must stay near 1.0 to mix
+// toward black — a lower value mixes toward mid-grey and LIGHTENS anything
+// in frame that's already darker than that grey (fog, shadowed ground).
+vignettePass.uniforms.offset.value = 0.8;
+vignettePass.uniforms.darkness.value = 1.0;
+composer.addPass(vignettePass);
+// OutputPass last so tone mapping + color space conversion still apply after bloom.
+composer.addPass(new OutputPass());
 
 // --- Golden-hour sunset ---
 // Warm, low-key ambient; the drama comes from the low sun and the sky dome.
@@ -60,6 +107,13 @@ sunLight.shadow.camera.right = 180;
 sunLight.shadow.camera.top = 180;
 sunLight.shadow.camera.bottom = -180;
 sunLight.shadow.bias = -0.0004;
+// Task 12: the river gorge is now a 22m-deep, steep-sided channel with the sun
+// low on the horizon — exactly the geometry that shows shadow acne (bias alone
+// doesn't help on near-grazing slopes; normalBias pushes the sample point
+// along the surface normal instead of along the light, which is what steep
+// terrain needs). Raise further toward ~0.03-0.04 if the gorge walls still
+// show striping.
+sunLight.shadow.normalBias = 0.02;
 scene.add(sunLight);
 // Follow the car so the shadow frustum covers wherever we're driving.
 scene.add(sunLight.target);
@@ -73,16 +127,22 @@ scene.add(fillLight);
 const sky = createSky(scene);
 const environment = createEnvironment(scene);
 const water = createWater(scene);
-buildRoads(scene); // road network baked from design/roads.svg
+const birds = createBirds(scene); // a few silhouettes circling over the valley
+const roads = buildRoads(scene); // road network baked from design/roads.svg
 
 // --- Car ---
-// Start on the escarpment descent (see design/roads.svg + terrain.js), pulled
+// Start on the escarpment plateau (see design/roads.svg + terrain.js), pulled
 // over on the grass verge LEFT of the lane — the road runs down the right of
-// frame toward the city, exactly like the inspo shot.
-const START_X = 20.7; // lane centreline is ~27.7 here; parked ~7m to its west
-const START_Z = 448;
+// frame toward the city, exactly like the inspo shot. START_X/START_Z are
+// exported from terrain.js (task 14 Part B) so this and environment.js's
+// start-wall builder can't drift out of sync with each other.
 const car = createCar();
-car.userData.heading = -0.04; // parked parallel to the lane's opening straight
+// Face EAST along the plateau ridge road, which is the direction that leads to
+// the scarp descent in the authored network. (-PI/2 gives fwd = +X; heading 0
+// would face -Z / north, across the lane rather than along it.) The road crests
+// and drops out of sight ~120m ahead and the city sits off to the left, which is
+// the opening composition — re-derive if the lane's bearing at START changes.
+car.userData.heading = -1.4414; // measured along the lane at START, heading east
 car.userData.lean = 0;
 car.userData.speed = 0;
 // Sit on the tarmac at the start point (model bottom is 0.5 below the group).
@@ -90,7 +150,8 @@ car.position.set(START_X, terrainHeight(START_X, START_Z) - GROUND_BASE + ROAD_L
 scene.add(car);
 
 // Open on the inspo composition: camera low, tight off the rear-right quarter.
-camera.position.copy(car.position).add(new THREE.Vector3(3.0, 1.3, 5.2));
+// Offset scaled 1.3x to match the narrower 50deg FOV (was tuned for 65deg).
+camera.position.copy(car.position).add(new THREE.Vector3(3.9, 1.7, 6.8));
 
 // Swap in the real GTO model once it's downloaded; the box placeholder
 // keeps the game playable in the meantime.
@@ -101,54 +162,36 @@ upgradeCarModel(car, renderer).catch((err) => {
 // Tire smoke + skid marks under hard braking
 const tireEffects = createTireEffects(scene);
 
+// Dev-only console API for jumping to landmarks and detaching the camera, so
+// the world can be inspected without driving to everything. Tree-shaken out of
+// the production bundle by the import.meta.env.DEV guard.
+let debugTp = null;
+if (import.meta.env.DEV) {
+  import('./debug-teleport.js').then((m) => {
+    debugTp = m.installDebugTeleport({ car, camera });
+  });
+}
+
 // --- Controls ---
 const controls = new DrivingControls();
 
-// --- Raycaster for click detection ---
-const raycaster = new THREE.Raycaster();
-const mouse = new THREE.Vector2();
-/** @type {THREE.Object3D[]} */
-const raycasterTargets = [];
+// --- Location overlays ---
+// Coordinate readout (bottom-left) plus the full-screen world map it opens.
+// Neither depends on the font load, so both are up from the first frame.
+const fullMap = createFullMap();
+const hud = createHud({ onToggleMap: () => fullMap.toggle() });
 
 // --- Load font and create 3D text ---
 let domainTextObj = null;
 let minimap = null;
 let ready = false;
 
-// Regular face for the small link words, heavy face for the giant sky title.
-Promise.all([
-  loadFont(),
-  loadFont('/fonts/droid_sans_bold.typeface.json'),
-]).then(([font, titleFont]) => {
+loadFont('/fonts/droid_sans_bold.typeface.json').then((titleFont) => {
   domainTextObj = createDomainText(titleFont, scene);
-  createLinks(font, scene, raycasterTargets);
   minimap = createMinimap(linkObjects);
   ready = true;
 }).catch((err) => {
   console.error('Failed to load font:', err);
-});
-
-// --- Click handler (opens links in new tabs) ---
-const canvas = renderer.domElement;
-canvas.addEventListener('click', (event) => {
-  if (!ready) return;
-
-  const rect = canvas.getBoundingClientRect();
-  mouse.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
-  mouse.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
-
-  raycaster.setFromCamera(mouse, camera);
-  const intersects = raycaster.intersectObjects(raycasterTargets);
-
-  if (intersects.length > 0) {
-    const hit = intersects[0].object;
-    for (const linkObj of linkObjects) {
-      if (linkObj.mesh === hit) {
-        window.open(linkObj.url, '_blank');
-        break;
-      }
-    }
-  }
 });
 
 // --- Mouse orbit camera ---
@@ -160,10 +203,12 @@ let targetOrbitYaw = 0;
 let targetOrbitPitch = 0;
 
 // Camera distance (zoom) — dynamically adjusts with speed
-let currentDynamicDistance = 4.6;
-let camDistance = 4.6;
-const CAM_DISTANCE_MIN = 3;
-const CAM_DISTANCE_MAX = 30;
+// Scaled 1.3x over the pre-narrowing values (65 -> 50 FOV) to keep the car the
+// same size on screen with the tighter lens.
+let currentDynamicDistance = 6.0;
+let camDistance = 6.0;
+const CAM_DISTANCE_MIN = 4;
+const CAM_DISTANCE_MAX = 39;
 const camHeight = 1.05; // low, ground-hugging chase angle
 
 // Cinematic resting pose (matches the inspo shot): at rest the camera sits off
@@ -223,6 +268,24 @@ renderer.domElement.addEventListener('mousemove', (event) => {
 const clock = new THREE.Clock();
 let elapsed = 0;
 
+// Dev-only draw-call/triangle readout (task 15's Part D budget check). Logs
+// once a second rather than every frame so it's readable while driving.
+// Tree-shaken out of the production bundle by the import.meta.env.DEV guard.
+// autoReset defaults to true, which zeroes renderer.info at the START of every
+// renderer.render() call — and the composer makes several of those per frame
+// (render pass, bloom's internal passes, vignette, output), so reading it
+// after composer.render() would otherwise only ever show the LAST pass's
+// single fullscreen-quad draw. Disable autoReset and reset it ourselves once
+// per frame instead, so the count accumulates across the whole frame.
+if (import.meta.env.DEV) renderer.info.autoReset = false;
+let lastStatsLog = 0;
+function logRendererStats() {
+  if (elapsed - lastStatsLog < 1) return;
+  lastStatsLog = elapsed;
+  const { calls, triangles } = renderer.info.render;
+  console.log(`draw calls: ${calls}  triangles: ${triangles}`);
+}
+
 function animate() {
   requestAnimationFrame(animate);
 
@@ -243,7 +306,13 @@ function animate() {
     // switching only where the two surfaces are nearly flush — the ramp lip. A
     // car on the quay sees the deck far overhead and never switches, so it keeps
     // to the water; a car on the approach meets the deck at grade and rides up.
-    const gY = groundHeight(gx, gz);
+    // Task 12: the gorge floor now sits 4m under the water surface (riverbed
+    // -22.5 vs water -18.5). groundHeight() is continuous everywhere (there's
+    // no hole to fall through), but without a clamp the car would visibly
+    // drive down INTO the channel and sit on the dry riverbed under the water
+    // plane — clamp it to just below the surface so it stops as if blocked by
+    // the water instead of sinking to the bottom of a 22m gorge.
+    const gY = clampedGroundHeight(gx, gz);
     const w = bridgeWeight(gx, gz);
     const deckY = w > 0 ? bridgeSurfaceHeight(gx, gz) : null;
     let onDeck = car.userData.onDeck ?? false;
@@ -253,13 +322,16 @@ function animate() {
     } else if (
       deckY !== null &&
       Math.abs(deckY - gY) < 0.35 &&                 // deck is flush with the ground here
-      Math.abs(gx - BRIDGE_X) < BRIDGE_HALF_X        // ...and we're on the deck's roadway,
+      onBridgeRoadway(gx, gz)                        // ...and we're on some deck's roadway,
     ) {                                              //    not creeping in from its side edge
       onDeck = true;                                  // mount the deck at the ramp lip
     }
     car.userData.onDeck = onDeck;
 
-    const heightFn = onDeck ? bridgeSurfaceHeight : groundHeight;
+    // Use the same clamped function for the normal as for the height itself,
+    // so the car's banking matches the flat "water floor" it's resting on
+    // rather than the (much steeper) unclamped riverbed underneath it.
+    const heightFn = onDeck ? bridgeSurfaceHeight : clampedGroundHeight;
     const surfaceY = onDeck ? deckY : gY;
 
     // Model bottom sits 0.5 below the car group (that's -GROUND_BASE), and the
@@ -297,8 +369,10 @@ function animate() {
 
   tireEffects.update(dt, car);
   water.update(dt);
+  birds.update(dt);
   sky.update(dt, camera);
   environment.update(car.position); // keep the near-field grass ring with us
+  roads.update(car.position); // show only the street lamps near the car
 
   // Keep the sun (and its shadow frustum) travelling with the car so shadows
   // are cast wherever we drive across the big map — direction stays fixed.
@@ -307,13 +381,15 @@ function animate() {
 
   // Speed-based camera pull-in: faster = closer
   const absSpeed = Math.abs(car.userData.speed ?? 0);
-  const maxSpeed = 25;
+  const maxSpeed = 44.4; // 160 km/h
   const pullInAmount = 4.5; // how many units closer at full speed
   const targetDist = camDistance - (absSpeed / maxSpeed) * pullInAmount;
   currentDynamicDistance += (targetDist - currentDynamicDistance) * Math.min(1, 4 * dt);
 
+  hud.update(car);
+  if (fullMap.isOpen()) fullMap.update(car);
+
   if (ready) {
-    animateLinks(elapsed, dt);
     if (minimap) minimap.update(car);
     // The giant sky title is a fixed landmark now — no animation.
   }
@@ -381,7 +457,12 @@ function animate() {
     car.position.z + rightVec.z * lookSide,
   );
 
-  renderer.render(scene, camera);
+  // Dev free-camera override (tp.cam(...)) wins over the chase rig above.
+  debugTp?._applyCamera(camera);
+
+  if (import.meta.env.DEV) renderer.info.reset();
+  composer.render();
+  if (import.meta.env.DEV) logRendererStats();
 }
 
 animate();
@@ -391,4 +472,5 @@ window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
+  composer.setSize(window.innerWidth, window.innerHeight);
 });
