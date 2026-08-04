@@ -131,18 +131,13 @@ const birds = createBirds(scene); // a few silhouettes circling over the valley
 const roads = buildRoads(scene); // road network baked from design/roads.svg
 
 // --- Car ---
-// Start on the escarpment plateau (see design/roads.svg + terrain.js), pulled
-// over on the grass verge LEFT of the lane — the road runs down the right of
-// frame toward the city, exactly like the inspo shot. START_X/START_Z are
+// Start on the southern approach road (see roads.source.js + terrain.js).
+// START_X/START_Z are
 // exported from terrain.js (task 14 Part B) so this and environment.js's
 // start-wall builder can't drift out of sync with each other.
 const car = createCar();
-// Face EAST along the plateau ridge road, which is the direction that leads to
-// the scarp descent in the authored network. (-PI/2 gives fwd = +X; heading 0
-// would face -Z / north, across the lane rather than along it.) The road crests
-// and drops out of sight ~120m ahead and the city sits off to the left, which is
-// the opening composition — re-derive if the lane's bearing at START changes.
-car.userData.heading = -1.4414; // measured along the lane at START, heading east
+// Face the requested 357° compass bearing; heading 0 faces -Z (north).
+car.userData.heading = -6.2308259; // 357° compass bearing, facing north
 car.userData.lean = 0;
 car.userData.speed = 0;
 // Sit on the tarmac at the start point (model bottom is 0.5 below the group).

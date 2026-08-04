@@ -434,22 +434,15 @@ export const RIDGE_WEST_SCALE = 0.45;
 export const RIDGE_WEST_X0 = -1150;
 export const RIDGE_WEST_X1 = -520;
 
-// Car spawn — up on the escarpment plateau, just back from the brow so the road
-// ahead crests and drops out of sight. Exported here (task 14 Part B) because
+// Car spawn — on the southern approach road at the requested debug location.
+// Exported here (task 14 Part B) because
 // both the car (main.js) and the roadside scenery (environment.js) need it —
 // previously declared separately in each file, which is exactly the kind of
 // duplication that drifts out of sync.
-// On the tarmac of the plateau ridge road (road 1 in the current bake), at the
-// point nearest the old off-road spawn. The re-authored network runs east-west
-// across the plateau here and descends the scarp on the east side, so the car
-// faces EAST along the lane (see main.js's heading) — the road then crests and
-// drops out of sight ahead, and the city sits off to the left.
-// Re-measured after the southern-network shift in scripts/bake-roads.mjs moved
-// C1 +30m south (to lift its quayside stretch out of the river) — the old
-// (16.4, 672.7) was left 29.9m off the lane, which the in-game HUD flagged as
-// "C1 off-road". This is the nearest point on the shifted lane.
-export const START_X = 22.8;
-export const START_Z = 701.9;
+// The height field puts this point at elevation 154.6m, and the car faces the
+// requested 357° compass bearing (see main.js's heading).
+export const START_X = 5.7;
+export const START_Z = 786.8;
 
 // smoothstep: 0 below edge0, 1 above edge1, hermite in between.
 function smoothstep(edge0, edge1, x) {

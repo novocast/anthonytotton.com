@@ -34,7 +34,7 @@ const B1_RIVER_VALLEY = riverBankRoad({
   endAt: [941, -465],      // on C3 (bake index 7), where it takes the river east
 });
 
-export const ROAD_SOURCE = [
+const ROAD_SOURCE_RAW = [
   {
     // was bake index 0 / B2 — 1094m, x 0..205, z -90..699
     // B2 — the start road, and the bridge's southern approach. It ends at
@@ -750,6 +750,40 @@ export const ROAD_SOURCE = [
     ],
   },
 ];
+
+const SOUTH_STRETCH_BOUNDARY = 292.5;
+const SOUTH_STRETCH_SCALE = 2;
+
+function stretchSouth(points) {
+  const stretchPoint = ([x, z]) => [
+    x,
+    z <= SOUTH_STRETCH_BOUNDARY
+      ? z
+      : SOUTH_STRETCH_BOUNDARY + (z - SOUTH_STRETCH_BOUNDARY) * SOUTH_STRETCH_SCALE,
+  ];
+  const out = [stretchPoint(points[0])];
+
+  for (let i = 1; i < points.length; i++) {
+    const previous = points[i - 1];
+    const current = points[i];
+    if ((previous[1] < SOUTH_STRETCH_BOUNDARY && current[1] > SOUTH_STRETCH_BOUNDARY) ||
+        (previous[1] > SOUTH_STRETCH_BOUNDARY && current[1] < SOUTH_STRETCH_BOUNDARY)) {
+      const t = (SOUTH_STRETCH_BOUNDARY - previous[1]) / (current[1] - previous[1]);
+      out.push([
+        previous[0] + (current[0] - previous[0]) * t,
+        SOUTH_STRETCH_BOUNDARY,
+      ]);
+    }
+    out.push(stretchPoint(current));
+  }
+
+  return out;
+}
+
+export const ROAD_SOURCE = ROAD_SOURCE_RAW.map((road) => ({
+  ...road,
+  points: stretchSouth(road.points),
+}));
 
 /** Sky-link anchors — the site's navigation. Each must stay near a road the
  *  player will actually drive, and visible from the start point. */
