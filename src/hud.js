@@ -155,10 +155,10 @@ export function createHud({ onToggleMap } = {}) {
       // unlike the ref it is unique (C1 is three welded roads). Showing both
       // means a position in the world can be tied straight back to a line in a
       // build report without cross-referencing anything.
-      set('ref', `${road.index}·${road.ref}`);
+      set('ref', `${road.id ?? road.index}·${road.ref}`);
       f.ref.classList.toggle('off', !road.onRoad);
       set('note', road.onRoad
-        ? (road.name ? `${road.name} · ${road.class}` : road.class)
+        ? (road.name ? `${road.name} · ${road.type ?? road.class}` : (road.type ?? road.class))
         : `off-road · ${Math.round(road.dist)} m away`);
     } else {
       set('ref', '—');
@@ -167,7 +167,7 @@ export function createHud({ onToggleMap } = {}) {
 
     summary =
       `(${x.toFixed(1)}, ${z.toFixed(1)})` +
-      (road ? `  ${road.onRoad ? 'on' : 'near'} ${road.index}·${road.ref}${road.name ? ` (${road.name})` : ''}` : '') +
+      (road ? `  ${road.onRoad ? 'on' : 'near'} ${road.id ?? road.index}·${road.ref}${road.name ? ` (${road.name})` : ''}` : '') +
       `  elev ${surfaceYOf(car).toFixed(1)}m  hdg ${Math.round(bearing)}°`;
   }
 

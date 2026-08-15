@@ -268,7 +268,7 @@ export function createRoadTexture() {
   // Centre dashed line, similarly weathered
   for (let y = 0; y < 2048; y += 120) {
     ctx.fillStyle = `rgba(250,238,205,${0.4 + Math.random() * 0.25})`;
-    ctx.fillRect(125, y, 6, 54);
+    ctx.fillRect(253, y, 6, 54);
   }
 
   const texture = new THREE.CanvasTexture(canvas);
@@ -321,6 +321,112 @@ export function createRoadBumpTexture() {
   texture.wrapT = THREE.RepeatWrapping;
   texture.anisotropy = 4;
   return texture;
+}
+
+/** Alpha-cut foliage strip for continuous field hedges. */
+export function createHedgeTexture(autumn = false) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  for (let i = 0; i < 180; i++) {
+    const x = Math.random() * canvas.width;
+    const y = 18 + Math.random() * 88;
+    const radius = 4 + Math.random() * 9;
+    const green = autumn ? 62 + Math.random() * 34 : 72 + Math.random() * 48;
+    ctx.fillStyle = `rgba(${green * 0.45 | 0},${green | 0},${autumn ? 28 : 32},0.85)`;
+    ctx.beginPath();
+    ctx.arc(x, y, radius, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.ClampToEdgeWrapping;
+  texture.repeat.set(1, 1);
+  texture.anisotropy = 4;
+  return texture;
+}
+
+/** Alpha mask for the repeating vertical bars of a town railing. */
+export function createRailingTexture() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = '#fff';
+  for (let x = 4; x < canvas.width; x += 12) ctx.fillRect(x, 0, 3, canvas.height);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.ClampToEdgeWrapping;
+  texture.repeat.set(1, 1);
+  texture.anisotropy = 4;
+  return texture;
+}
+
+/** Repeating colour and relief maps for the shallow corrugations on armco rails. */
+export function createArmcoTexture() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#858d8f';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  for (let x = 0; x < canvas.width; x += 16) {
+    ctx.fillStyle = x % 32 ? '#70797b' : '#a1a8a9';
+    ctx.fillRect(x, 0, 7, canvas.height);
+  }
+  const bumpCanvas = document.createElement('canvas');
+  bumpCanvas.width = canvas.width;
+  bumpCanvas.height = canvas.height;
+  const bumpCtx = bumpCanvas.getContext('2d');
+  bumpCtx.fillStyle = '#888';
+  bumpCtx.fillRect(0, 0, bumpCanvas.width, bumpCanvas.height);
+  for (let x = 0; x < bumpCanvas.width; x += 16) {
+    bumpCtx.fillStyle = x % 32 ? '#707070' : '#b0b0b0';
+    bumpCtx.fillRect(x, 0, 7, bumpCanvas.height);
+  }
+  const map = new THREE.CanvasTexture(canvas);
+  const bumpMap = new THREE.CanvasTexture(bumpCanvas);
+  map.wrapS = bumpMap.wrapS = THREE.RepeatWrapping;
+  map.wrapT = bumpMap.wrapT = THREE.ClampToEdgeWrapping;
+  map.repeat.set(1, 1);
+  bumpMap.repeat.copy(map.repeat);
+  map.anisotropy = bumpMap.anisotropy = 4;
+  return { map, bumpMap };
+}
+
+/** Procedural pale blockwork and matching relief for dry-stone walls. */
+export function createDryStoneTexture() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#aaa69a';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.strokeStyle = 'rgba(45,42,36,0.55)';
+  ctx.lineWidth = 4;
+  for (let y = 10; y < canvas.height; y += 28) {
+    const offset = (y / 28 | 0) % 2 ? -28 : 0;
+    for (let x = offset; x < canvas.width; x += 56 + Math.random() * 20) {
+      ctx.strokeRect(x, y, 48 + Math.random() * 18, 20 + Math.random() * 8);
+    }
+  }
+  const bumpCanvas = document.createElement('canvas');
+  bumpCanvas.width = canvas.width;
+  bumpCanvas.height = canvas.height;
+  const bumpCtx = bumpCanvas.getContext('2d');
+  bumpCtx.fillStyle = '#888';
+  bumpCtx.fillRect(0, 0, bumpCanvas.width, bumpCanvas.height);
+  bumpCtx.drawImage(canvas, 0, 0);
+  const map = new THREE.CanvasTexture(canvas);
+  const bumpMap = new THREE.CanvasTexture(bumpCanvas);
+  map.wrapS = bumpMap.wrapS = THREE.RepeatWrapping;
+  map.wrapT = bumpMap.wrapT = THREE.RepeatWrapping;
+  map.repeat.set(0.12, 0.12);
+  bumpMap.repeat.copy(map.repeat);
+  return { map, bumpMap };
 }
 
 /**
@@ -529,16 +635,22 @@ export function createGrassBladeTexture() {
  * Building facade texture with a grid of windows (some lit for evening).
  * @param {boolean} litWindows  Whether to include warm-lit windows
  */
-export function createBuildingTexture(litWindows = false) {
+export function createBuildingTexture(litWindows = false, seed = 0) {
   const canvas = document.createElement('canvas');
   canvas.width = 256;
   canvas.height = 512;
   const ctx = canvas.getContext('2d');
 
   // Base facade colour
-  const baseR = 60 + Math.random() * 40 | 0;
-  const baseG = 65 + Math.random() * 40 | 0;
-  const baseB = 75 + Math.random() * 40 | 0;
+  let state = (0x9e3779b9 ^ seed) >>> 0;
+  const random = () => {
+    state = Math.imul(state ^ state >>> 16, 2246822519) >>> 0;
+    state = Math.imul(state ^ state >>> 13, 3266489917) >>> 0;
+    return ((state ^ state >>> 16) >>> 0) / 4294967296;
+  };
+  const baseR = 60 + random() * 40 | 0;
+  const baseG = 65 + random() * 40 | 0;
+  const baseB = 75 + random() * 40 | 0;
   ctx.fillStyle = `rgb(${baseR},${baseG},${baseB})`;
   ctx.fillRect(0, 0, 256, 512);
 
@@ -553,8 +665,8 @@ export function createBuildingTexture(litWindows = false) {
   }
 
   // Window grid
-  const cols = 4 + Math.floor(Math.random() * 3);
-  const rows = 10 + Math.floor(Math.random() * 8);
+  const cols = 4 + Math.floor(random() * 3);
+  const rows = 10 + Math.floor(random() * 8);
   const cellW = 256 / cols;
   const cellH = 512 / rows;
   const winW = cellW * 0.5;
@@ -565,13 +677,13 @@ export function createBuildingTexture(litWindows = false) {
       const x = c * cellW + (cellW - winW) / 2;
       const y = r * cellH + (cellH - winH) / 2;
 
-      if (litWindows && Math.random() > 0.35) {
+      if (litWindows && random() > 0.35) {
         // Warm-lit window (golden hour glow)
-        const bright = 180 + Math.random() * 75 | 0;
+        const bright = 180 + random() * 75 | 0;
         ctx.fillStyle = `rgb(${bright}, ${bright * 0.65 | 0}, ${bright * 0.25 | 0})`;
       } else {
         // Dark window with slight reflection
-        const dark = 15 + Math.random() * 40 | 0;
+        const dark = 15 + random() * 40 | 0;
         ctx.fillStyle = `rgb(${dark}, ${dark}, ${dark + 10})`;
       }
       ctx.fillRect(x, y, winW, winH);
@@ -583,6 +695,133 @@ export function createBuildingTexture(litWindows = false) {
     }
   }
 
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+/** Deterministic curtain-wall panes: sky-to-ground gradient plus mullions. */
+export function createGlassFacadeTexture(seed = 0) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 512;
+  const ctx = canvas.getContext('2d');
+  const gradient = ctx.createLinearGradient(0, 0, 0, canvas.height);
+  gradient.addColorStop(0, '#c4d7e2');
+  gradient.addColorStop(0.45, '#587487');
+  gradient.addColorStop(1, '#17232f');
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  const cols = 6;
+  const rows = 16;
+  const cellW = canvas.width / cols;
+  const cellH = canvas.height / rows;
+  let state = (0x85ebca6b ^ seed) >>> 0;
+  const random = () => {
+    state = Math.imul(state ^ state >>> 16, 2246822519) >>> 0;
+    return ((state ^ state >>> 13) >>> 0) / 4294967296;
+  };
+  for (let row = 0; row < rows; row++) {
+    for (let col = 0; col < cols; col++) {
+      ctx.fillStyle = `rgba(210,235,242,${0.08 + (0.82 + random() * 0.24) * 0.12})`;
+      ctx.fillRect(col * cellW + 2, row * cellH + 2, cellW - 4, cellH - 4);
+    }
+  }
+  ctx.strokeStyle = 'rgba(10,25,36,0.72)';
+  ctx.lineWidth = 2;
+  for (let col = 1; col < cols; col++) {
+    ctx.beginPath(); ctx.moveTo(col * cellW, 0); ctx.lineTo(col * cellW, canvas.height); ctx.stroke();
+  }
+  for (let row = 1; row < rows; row++) {
+    ctx.beginPath(); ctx.moveTo(0, row * cellH); ctx.lineTo(canvas.width, row * cellH); ctx.stroke();
+  }
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
+  return texture;
+}
+
+/** Matching pane roughness variation for the glass facade material. */
+export function createGlassRoughnessTexture(seed = 0) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 512;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#505050';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  let state = (0x165667b1 ^ seed) >>> 0;
+  const random = () => {
+    state = Math.imul(state ^ state >>> 16, 2246822519) >>> 0;
+    return ((state ^ state >>> 13) >>> 0) / 4294967296;
+  };
+  const cellW = 256 / 6;
+  const cellH = 512 / 16;
+  for (let row = 0; row < 16; row++) {
+    for (let col = 0; col < 6; col++) {
+      const value = 18 + random() * 55 | 0;
+      ctx.fillStyle = `rgb(${value},${value},${value})`;
+      ctx.fillRect(col * cellW + 2, row * cellH + 2, cellW - 4, cellH - 4);
+    }
+  }
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.NoColorSpace;
+  return texture;
+}
+
+/** Emissive window cells kept separate so facade colour remains physically lit. */
+export function createLitWindowTexture(seed = 0, sparsity = 0.18) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 512;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  let state = (0x27d4eb2f ^ seed) >>> 0;
+  const random = () => {
+    state = Math.imul(state ^ state >>> 15, 2246822519) >>> 0;
+    return ((state ^ state >>> 13) >>> 0) / 4294967296;
+  };
+  const cellW = 256 / 6;
+  const cellH = 512 / 16;
+  for (let row = 0; row < 16; row++) {
+    for (let col = 0; col < 6; col++) {
+      if (random() > sparsity) continue;
+      const cool = random() > 0.82;
+      const intensity = 0.55 + random() * 0.45;
+      ctx.fillStyle = cool
+        ? `rgba(216,228,255,${intensity})`
+        : `rgba(255,210,138,${intensity})`;
+      ctx.fillRect(col * cellW + 3, row * cellH + 3, cellW - 6, cellH - 6);
+    }
+  }
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+/** Small deterministic 3x2 atlas used by the instanced street-level shader. */
+export function createRoomAtlasTexture() {
+  const cellW = 128;
+  const cellH = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = cellW * 3;
+  canvas.height = cellH * 2;
+  const ctx = canvas.getContext('2d');
+  const rooms = ['#684936', '#3c5265', '#725d3c', '#293139', '#594b65', '#4e5c4b'];
+  rooms.forEach((base, index) => {
+    const x = (index % 3) * cellW;
+    const y = Math.floor(index / 3) * cellH;
+    ctx.fillStyle = base;
+    ctx.fillRect(x, y, cellW, cellH);
+    ctx.fillStyle = 'rgba(255,212,142,0.65)';
+    ctx.fillRect(x + 12, y + 12, cellW - 24, 18);
+    ctx.fillStyle = 'rgba(20,24,28,0.75)';
+    for (let shelf = 0; shelf < 3; shelf++) ctx.fillRect(x + 10, y + 48 + shelf * 19, cellW - 20, 7);
+    ctx.fillStyle = 'rgba(244,195,118,0.5)';
+    ctx.fillRect(x + 22, y + 94, 32, 20);
+    ctx.fillRect(x + 70, y + 84, 36, 30);
+  });
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   return texture;

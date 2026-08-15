@@ -8,19 +8,32 @@ import {
 import { distanceToNetwork, getRoadNetwork } from './roads.js';
 import {
   GROUND_BASE,
-  terrainDisplacement,
-  terrainHeight,
   riverDistance,
   riverHalfWidth,
   RIDGE_HEIGHT,
   quayWeight,
   onCrossingCorridor,
-  START_X,
-  START_Z,
 } from './terrain.js';
+import {
+  getGroundHeight,
+  getTerrainHeight,
+  getTerrainTiles,
+  isTerrainCacheLoaded,
+  reloadTerrainCache,
+} from './terrain-surface.js';
 import { composeAt } from './instancing.js';
 import { createBucketGrid } from './buckets.js';
 import { LOD } from './lod.js';
+import {
+  forEachParcel,
+  collectBoundaries,
+  isFarmland,
+  landUseOf,
+  parcelAt,
+  fieldAngleOf,
+  setFarmlandTest,
+} from './parcels.js';
+import { createBoundaries } from './boundaries.js';
 
 // ── Constants ──────────────────────────────────────────────────────────────
 const GROUND_Y = GROUND_BASE;   // terrain base height (shared)
@@ -39,6 +52,31 @@ const SCATTER = {
   minZ: _b.minZ - SCATTER_PAD,
   maxZ: _b.maxZ + SCATTER_PAD,
 };
+
+const builtUpPoints = getRoadNetwork().roads
+  .filter((road) => ['street', 'quay'].includes(road.class ?? road.type))
+  .flatMap((road) => road.points);
+const builtUpBounds = builtUpPoints.reduce((bounds, [x, z]) => ({
+  minX: Math.min(bounds.minX, x),
+  minZ: Math.min(bounds.minZ, z),
+  maxX: Math.max(bounds.maxX, x),
+  maxZ: Math.max(bounds.maxZ, z),
+}), { minX: Infinity, minZ: Infinity, maxX: -Infinity, maxZ: -Infinity });
+const CITY_PAD = 80;
+const CITY_CENTRE = [
+  Math.round((builtUpBounds.minX + builtUpBounds.maxX) / 8) * 4,
+  Math.round((builtUpBounds.minZ + builtUpBounds.maxZ) / 8) * 4,
+];
+const CITY_SIZE = Math.ceil(Math.max(
+  builtUpBounds.maxX - builtUpBounds.minX,
+  builtUpBounds.maxZ - builtUpBounds.minZ,
+) / 4) * 4 + CITY_PAD * 2;
+
+setFarmlandTest((x, z) => (
+  !onCrossingCorridor(x, z) &&
+  quayWeight(x, z) < 0.25 &&
+  Math.hypot(x, z - TOWN_CZ) > 340
+));
 
 function randomInScatter() {
   return [
@@ -71,22 +109,35 @@ function clearOfWorld(x, z, roadClear) {
 export function createEnvironment(scene) {
   const env = new THREE.Group();
 
-  createTerrain(env);
+  const terrain = createTerrain(env);
   const { treeGrid, bushGrid } = createCountrysideTrees(env);
-  const { treeGrid: cardTreeGrid, bushGrid: cardBushGrid } = createCardFoliage(env);
+  const { treeGrid: cardTreeGrid, bushGrid: cardBushGrid, cropGrid, baleGrid } = createCardFoliage(env);
+  createFarms(env);
   createDistantHills(env);
-  createStartWall(env);
-  const vergeGrid = createVergeShrubs(env);
+  const boundaries = createBoundaries(env, SCATTER, getGroundHeight);
+  let roadCorridors = null;
   const grass = createGrassRing(env);
+  let parcelPreview = null;
 
   scene.add(env);
   return {
     group: env,
+    reloadTerrain: () => terrain.reload(),
+    toggleParcelPreview() {
+      if (parcelPreview) {
+        parcelPreview.visible = !parcelPreview.visible;
+        return parcelPreview.visible;
+      }
+      parcelPreview = createParcelPreview();
+      env.add(parcelPreview);
+      return true;
+    },
     // Every bucketed layer states its LOD ring (src/lod.js) here rather than
     // carrying its own private distance constant. ~168 cells x 5 grids is a
     // few hundred distance checks per frame — microseconds, not worth a
     // quadtree.
     update(carPosition) {
+      terrain.update(carPosition);
       grass.update(carPosition);
       treeGrid.update(carPosition, { max: LOD.MID });
       bushGrid.update(carPosition, { max: LOD.MID });
@@ -94,7 +145,14 @@ export function createEnvironment(scene) {
       // up close, so the real 3D trees/bushes carry the close-ups instead.
       cardTreeGrid.update(carPosition, { min: LOD.NEAR, max: LOD.MID });
       cardBushGrid.update(carPosition, { min: LOD.NEAR, max: LOD.MID });
-      vergeGrid.update(carPosition, { max: LOD.MID });
+      cropGrid.update(carPosition, { max: LOD.CROP });
+      baleGrid.update(carPosition, { max: LOD.MID });
+      boundaries.hedgeGrid.update(carPosition, { max: LOD.BOUNDARY });
+      boundaries.wallGrid.update(carPosition, { max: LOD.BOUNDARY });
+      if (roadCorridors) roadCorridors.update(carPosition, { max: LOD.CORRIDOR });
+    },
+    setRoadCorridors(grid) {
+      roadCorridors = grid;
     },
   };
 }
@@ -134,7 +192,7 @@ function displacedGround(size, segs, material, yBase, centre = [0, 0], tint = fa
     const x = arr[i * 3];
     const z = arr[i * 3 + 2];
     const rd = riverDistance(x, z);
-    const h = terrainDisplacement(x, z, rd);
+    const h = getTerrainHeight(x, z);
     heights[i] = h;
     if (rds) rds[i] = rd;
     arr[i * 3 + 1] = h;
@@ -169,13 +227,6 @@ const _tint = new THREE.Color();
 const _straw = new THREE.Color(0xb0a060);
 const _brown = new THREE.Color(0x8a7a55);
 const _riverLush = new THREE.Color(0x3f6a30);
-const MEADOWS = [0x6f8f4a, 0x7d9850, 0x5e8442, 0x869a58];
-
-// Cheap deterministic 2D hash → [0,1).
-function hash2(i, j) {
-  const s = Math.sin(i * 12.9898 + j * 78.233) * 43758.5453;
-  return s - Math.floor(s);
-}
 
 // hx/hz are height differences between the grid vertices either side of (x, z)
 // along X and Z (from displacedGround's finished height grid, already computed
@@ -188,13 +239,21 @@ function hash2(i, j) {
 // terrainDisplacement's channel carve, so it is passed through here instead
 // of this function calling riverDistance(x, z) again for the same point.
 function groundTint(x, z, disp, hx, hz, rd, out = _tint) {
-  // Field patchwork: coarse ~75×80m cells each pick a meadow tone.
-  const pick = Math.floor(hash2(Math.floor(x / 75), Math.floor(z / 80)) * MEADOWS.length);
-  out.setHex(MEADOWS[pick]);
+  const [i, j] = parcelAt(x, z);
+  const use = landUseOf(i, j);
+  out.setHex(isFarmland(x, z) ? use.colour : 0x6b6862);
+
+  // Four-metre terrain vertices cannot carry fine furrows, but broad directional
+  // bands survive the bake and make ploughed parcels read as worked ground.
+  if (use.key === 'ploughed' && isFarmland(x, z)) {
+    const angle = fieldAngleOf(i, j);
+    const tramline = 0.5 + 0.5 * Math.sin((x * Math.cos(angle) + z * Math.sin(angle)) * 0.42);
+    out.lerp(_brown, 0.08 + tramline * 0.16);
+  }
 
   // Altitude: dry straw as the ground climbs toward the ridge top.
   const alt = Math.max(0, Math.min(1, disp / RIDGE_HEIGHT));
-  out.lerp(_straw, alt * 0.7);
+  out.lerp(_straw, alt * 0.55);
 
   // Slope: steeper ground reads a touch browner/thinner.
   const slope = Math.min(1, Math.hypot(hx, hz) / 4);
@@ -204,6 +263,44 @@ function groundTint(x, z, disp, hx, hz, rd, out = _tint) {
   if (rd < 30) out.lerp(_riverLush, (1 - rd / 30) * 0.6);
 
   return out;
+}
+
+function createParcelPreview() {
+  const preview = new THREE.Group();
+  preview.name = 'parcel-debug-preview';
+  forEachParcel(SCATTER, (i, j, poly) => {
+    const use = landUseOf(i, j);
+    const positions = [];
+    for (const [x, z] of poly) {
+      positions.push(x, getTerrainHeight(x, z) + 0.8, z);
+    }
+    const fillPositions = [];
+    for (let k = 1; k < poly.length - 1; k++) {
+      for (const index of [0, k, k + 1]) {
+        const [x, z] = poly[index];
+          fillPositions.push(x, getTerrainHeight(x, z) + 0.8, z);
+      }
+    }
+    const fillGeometry = new THREE.BufferGeometry();
+    fillGeometry.setAttribute('position', new THREE.Float32BufferAttribute(fillPositions, 3));
+    const fill = new THREE.Mesh(fillGeometry, new THREE.MeshBasicMaterial({
+      color: use.colour,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+      depthTest: false,
+      side: THREE.DoubleSide,
+    }));
+    const lineGeometry = new THREE.BufferGeometry();
+    lineGeometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    const line = new THREE.LineLoop(lineGeometry, new THREE.LineBasicMaterial({
+      color: 0x241f18,
+      depthTest: false,
+    }));
+    preview.add(fill, line);
+  });
+  preview.visible = false;
+  return preview;
 }
 
 function createTerrain(group) {
@@ -221,13 +318,18 @@ function createTerrain(group) {
     roughness: 0.95,
     metalness: 0.0,
   });
-  group.add(displacedGround(3400, 850, fieldMat, GROUND_Y, [0, 0], true));
+  let fallbackMesh = null;
+  let terrainState = { update: () => {}, dispose: () => {} };
+  if (isTerrainCacheLoaded()) {
+    terrainState = createCachedTerrain(group, fieldMat);
+  } else {
+    fallbackMesh = displacedGround(3400, 850, fieldMat, GROUND_Y, [0, 0], true);
+    group.add(fallbackMesh);
+  }
 
-  // Darker town slab under the town road grid, so the streets read as a
-  // built-up area rather than roads floating on grass. Same 4m grid, lifted a
-  // touch and polygon-offset so it never fights the field beneath it. Centred
-  // on -512 (= 4×128), not -510, so its vertices actually land on the field's
-  // 4m grid instead of sitting 2m out of phase with it.
+  // Darker town slab under the current built-up road footprint, so the streets
+  // read as a town rather than roads floating on grass. Its bounds come from
+  // the live road source, with a modest margin for frontage buildings.
   const cityMat = new THREE.MeshStandardMaterial({
     color: 0x555555,
     roughness: 0.9,
@@ -236,17 +338,184 @@ function createTerrain(group) {
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -1,
   });
-  group.add(displacedGround(720, 180, cityMat, GROUND_Y + 0.04, [0, -512]));
+  const citySegments = CITY_SIZE / 4;
+  group.add(displacedGround(CITY_SIZE, citySegments, cityMat, GROUND_Y + 0.04, CITY_CENTRE));
 
   console.timeEnd('createTerrain');
+  return {
+    update: (carPosition) => terrainState.update(carPosition),
+    async reload() {
+      if (!await reloadTerrainCache()) return false;
+      if (fallbackMesh) {
+        fallbackMesh.geometry.dispose();
+        group.remove(fallbackMesh);
+        fallbackMesh = null;
+      }
+      terrainState.dispose();
+      terrainState = createCachedTerrain(group, fieldMat);
+      return true;
+    },
+  };
+}
+
+function createCachedTerrain(group, material) {
+  const nearRadiusSq = 750 * 750;
+  const near = [];
+  const coarse = [];
+  const stitches = [];
+  for (const tile of getTerrainTiles(0)) {
+    const centreX = -1700 + (tile.x + 0.5) * 425;
+    const centreZ = -1700 + (tile.z + 0.5) * 425;
+    const mesh = createTerrainTile(tile, material, 425);
+    group.add(mesh);
+    near.push({ tile, mesh, x: centreX, z: centreZ });
+  }
+  for (const tile of getTerrainTiles(1)) {
+    const centreX = -1700 + (tile.x + 0.5) * 850;
+    const centreZ = -1700 + (tile.z + 0.5) * 850;
+    const fineCentres = [
+      [centreX - 212.5, centreZ - 212.5],
+      [centreX + 212.5, centreZ - 212.5],
+      [centreX - 212.5, centreZ + 212.5],
+      [centreX + 212.5, centreZ + 212.5],
+    ];
+    const mesh = createTerrainTile(tile, material, 850);
+    group.add(mesh);
+    coarse.push({ tile, mesh, x: centreX, z: centreZ, fineCentres });
+  }
+  for (const item of coarse) {
+    if (item.tile.x < 3) {
+      const mesh = createTerrainStitch(item.tile, 'east', material);
+      group.add(mesh);
+      stitches.push({ mesh, parent: item });
+    }
+    if (item.tile.z < 3) {
+      const mesh = createTerrainStitch(item.tile, 'south', material);
+      group.add(mesh);
+      stitches.push({ mesh, parent: item });
+    }
+  }
+  const update = (carPosition) => {
+    const nearParents = new Set();
+    for (const item of coarse) {
+      const nearParent = item.fineCentres.some(([x, z]) =>
+        (x - carPosition.x) ** 2 + (z - carPosition.z) ** 2 <= nearRadiusSq);
+      if (nearParent) nearParents.add(`${item.tile.x},${item.tile.z}`);
+      item.mesh.visible = !nearParent;
+    }
+    for (const stitch of stitches) stitch.mesh.visible = stitch.parent.mesh.visible;
+    for (const item of near) {
+      const parent = `${Math.floor(item.tile.x / 2)},${Math.floor(item.tile.z / 2)}`;
+      item.mesh.visible = nearParents.has(parent);
+    }
+  };
+  return {
+    update,
+    dispose() {
+      for (const item of [...near, ...coarse]) {
+        item.mesh.geometry.dispose();
+        group.remove(item.mesh);
+      }
+      for (const stitch of stitches) {
+        stitch.mesh.geometry.dispose();
+        group.remove(stitch.mesh);
+      }
+    },
+  };
+}
+
+function createTerrainStitch(tile, edge, material) {
+  const size = 850;
+  const samples = tile.samples;
+  const step = size / (samples - 1);
+  const width = step;
+  const positions = [];
+  const colors = [];
+  const indices = [];
+  const originX = -1700 + tile.x * size;
+  const originZ = -1700 + tile.z * size;
+  const addVertex = (x, z, value) => {
+    positions.push(x - (originX + size / 2), value - GROUND_BASE + 0.008, z - (originZ + size / 2));
+    groundTint(x, z, value - GROUND_BASE, 0, 0, riverDistance(x, z)).toArray(colors, colors.length);
+    return positions.length / 3 - 1;
+  };
+
+  for (let i = 0; i < samples - 1; i++) {
+    const a = i;
+    const b = i + 1;
+    const edgeA = edge === 'east'
+      ? [originX + size, originZ + i * step, tile.values[i * samples + samples - 1]]
+      : [originX + i * step, originZ + size, tile.values[(samples - 1) * samples + i]];
+    const edgeB = edge === 'east'
+      ? [originX + size, originZ + (i + 1) * step, tile.values[(i + 1) * samples + samples - 1]]
+      : [originX + (i + 1) * step, originZ + size, tile.values[(samples - 1) * samples + i + 1]];
+    const innerA = edge === 'east'
+      ? [edgeA[0] - width, edgeA[1], tile.values[a * samples + samples - 2]]
+      : [edgeA[0], edgeA[1] - width, tile.values[(samples - 2) * samples + a]];
+    const innerB = edge === 'east'
+      ? [edgeB[0] - width, edgeB[1], tile.values[b * samples + samples - 2]]
+      : [edgeB[0], edgeB[1] - width, tile.values[(samples - 2) * samples + b]];
+    const base = positions.length / 3;
+    addVertex(...edgeA);
+    addVertex(...edgeB);
+    addVertex(...innerB);
+    addVertex(...innerA);
+    indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  const mesh = new THREE.Mesh(geo, material);
+  mesh.position.set(originX + size / 2, GROUND_Y, originZ + size / 2);
+  mesh.receiveShadow = true;
+  mesh.renderOrder = 1;
+  return mesh;
+}
+
+function createTerrainTile(tile, material, size) {
+  const segments = tile.samples - 1;
+  const geo = new THREE.PlaneGeometry(size, size, segments, segments);
+  geo.rotateX(-Math.PI / 2);
+  const positions = geo.attributes.position.array;
+  const colors = new Float32Array(tile.values.length * 3);
+  for (let i = 0; i < tile.values.length; i++) {
+    positions[i * 3 + 1] = tile.values[i] - GROUND_BASE;
+    const col = i % tile.samples;
+    const row = (i / tile.samples) | 0;
+    const x = -1700 + tile.x * size + (col / segments) * size;
+    const z = -1700 + tile.z * size + (row / segments) * size;
+    const left = tile.values[row * tile.samples + Math.max(0, col - 1)];
+    const right = tile.values[row * tile.samples + Math.min(segments, col + 1)];
+    const above = tile.values[Math.max(0, row - 1) * tile.samples + col];
+    const below = tile.values[Math.min(segments, row + 1) * tile.samples + col];
+    const tint = groundTint(x, z, tile.values[i] - GROUND_BASE, right - left, below - above, riverDistance(x, z));
+    tint.toArray(colors, i * 3);
+  }
+
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.attributes.position.needsUpdate = true;
+  geo.computeVertexNormals();
+  const mesh = new THREE.Mesh(geo, material);
+  mesh.position.set(
+    -1700 + (tile.x + 0.5) * size,
+    GROUND_Y,
+    -1700 + (tile.z + 0.5) * size,
+  );
+  mesh.receiveShadow = true;
+  return mesh;
 }
 
 // ── Countryside trees & bushes ───────────────────────────────────────────────
 // All instanced: every trunk is one InstancedMesh, each canopy layer another,
 // bushes a fourth — a handful of draw calls for the whole countryside instead
 // of one per mesh. Per-instance colour keeps the natural variation.
-const TREE_COUNT = 780;
-const BUSH_COUNT = 700;
+const TREE_COUNT = 1800;
+const BUSH_COUNT = 1400;
+const BOUNDARY_BAND = 4.5;
+const TREE_PLACEMENT = { boundary: 0.62, copse: 0.24, river: 0.10, loose: 0.04 };
 
 const _color = new THREE.Color();
 
@@ -269,14 +538,58 @@ function createCountrysideTrees(group) {
   const treeGrid = createBucketGrid();
   const bushGrid = createBucketGrid();
 
+  const boundaryStats = collectBoundaries(SCATTER);
+  const boundaryLengths = [];
+  let boundaryTotal = 0;
+  for (const edge of boundaryStats.edges) {
+    boundaryTotal += Math.hypot(edge.b[0] - edge.a[0], edge.b[1] - edge.a[1]);
+    boundaryLengths.push(boundaryTotal);
+  }
+  const lowerBound = (values, target) => {
+    let lo = 0;
+    let hi = values.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (values[mid] < target) lo = mid + 1;
+      else hi = mid;
+    }
+    return Math.min(lo, values.length - 1);
+  };
+  const boundaryPoint = () => {
+    const edge = boundaryStats.edges[lowerBound(boundaryLengths, Math.random() * boundaryTotal)];
+    const length = Math.hypot(edge.b[0] - edge.a[0], edge.b[1] - edge.a[1]);
+    const tx = (edge.b[0] - edge.a[0]) / length;
+    const tz = (edge.b[1] - edge.a[1]) / length;
+    const t = Math.random();
+    const offset = (Math.random() - 0.5) * BOUNDARY_BAND * 2;
+    return [
+      edge.a[0] + (edge.b[0] - edge.a[0]) * t - tz * offset,
+      edge.a[1] + (edge.b[1] - edge.a[1]) * t + tx * offset,
+    ];
+  };
+  const woodlandPoint = () => {
+    for (let attempt = 0; attempt < 30; attempt++) {
+      const [x, z] = randomInScatter();
+      const [i, j] = parcelAt(x, z);
+      if (landUseOf(i, j).key === 'woodland') return [x, z];
+    }
+    return randomInScatter();
+  };
+  const treePoint = () => {
+    const roll = Math.random();
+    if (roll < TREE_PLACEMENT.boundary && boundaryStats.edges.length) return boundaryPoint();
+    if (roll < TREE_PLACEMENT.boundary + TREE_PLACEMENT.copse) return woodlandPoint();
+    return randomInScatter();
+  };
+
   let placed = 0;
   let guard = 0;
   while (placed < TREE_COUNT && guard < 8000) {
     guard++;
-    const [x, z] = randomInScatter();
+    const [x, z] = treePoint();
     if (!clearOfWorld(x, z, 5)) continue;
 
-    const ground = terrainHeight(x, z);
+    const ground = getGroundHeight(x, z);
     const trunkH = 1.8 + Math.random() * 2.5;
     const cs = 1.5 + Math.random() * 2.2;
     const cy = ground + trunkH + cs * 0.3;
@@ -325,11 +638,11 @@ function createCountrysideTrees(group) {
   guard = 0;
   while (b < BUSH_COUNT && guard < 5000) {
     guard++;
-    const [x, z] = randomInScatter();
+    const [x, z] = treePoint();
     if (!clearOfWorld(x, z, 3.5)) continue;
     const size = 0.5 + Math.random() * 1.0;
     bushGrid.add(x, z, {
-      x, y: terrainHeight(x, z) + size * 0.6, z,
+      x, y: getGroundHeight(x, z) + size * 0.6, z,
       yaw: Math.random() * Math.PI, size,
       color: 0x3a7a2a + Math.floor(Math.random() * 0x003300),
     });
@@ -338,7 +651,7 @@ function createCountrysideTrees(group) {
 
   bushGrid.build(group, (items) => {
     const mesh = new THREE.InstancedMesh(bushGeo, bushMat, items.length);
-    mesh.castShadow = true;
+    mesh.castShadow = false;
     mesh.receiveShadow = true;
     items.forEach((it, i) => {
       composeAt(mesh, i, it.x, it.y, it.z, it.yaw, it.size, it.size * 0.85, it.size);
@@ -408,7 +721,7 @@ function createGrassRing(group) {
       if (quayWeight(x, z) > 0.25) continue; // no meadow tufts on the paved quayside
 
       const s = 0.5 + Math.random() * 0.9;
-      composeAt(mesh, i, x, terrainHeight(x, z) - 0.02, z, Math.random() * Math.PI, s, s * (0.6 + Math.random() * 0.5), s);
+      composeAt(mesh, i, x, getGroundHeight(x, z) - 0.02, z, Math.random() * Math.PI, s, s * (0.6 + Math.random() * 0.5), s);
       // Tint: meadow greens with the odd sun-dried straw tuft.
       const straw = Math.random() < 0.15;
       mesh.setColorAt(i, _color.setHex(straw ? 0xb5a05a : 0x6a9a4a).offsetHSL(0, 0, (Math.random() - 0.5) * 0.08));
@@ -452,96 +765,50 @@ function createGrassRing(group) {
   };
 }
 
-// ── Dry-stone wall along the start lane ──────────────────────────────────────
-// The inspo shot has a weathered wall running down the left of the hilltop
-// road. Instanced stone blocks hug the lane the car actually spawns on — the
-// road passing closest to the start point — walking from the spawn toward the
-// bridge (downhill, north) so the wall tracks the real opening curve.
-// START_X/START_Z now come from terrain.js (task 14 Part B) — no more
-// hand-duplicated copy to drift out of sync with main.js.
-const WALL_LENGTH = 400;   // metres of wall from the start — raised (task 14
-                           // Part E) so it still tracks the lane down through
-                           // the switchbacks instead of stopping partway down.
-const WALL_SPACING = 2.25; // block pitch
-
-function createStartWall(group) {
-  const roads = getRoadNetwork().roads;
-  // Find the lane the car spawns on: the road (and the point on it) nearest the
-  // start. The spawn lane is part of a longer loop, so we anchor on the closest
-  // point rather than a road's endpoint.
-  let lane = null;
-  let si = 0;
-  let best = Infinity;
-  for (const r of roads) {
-    r.points.forEach((p, k) => {
-      const d = Math.hypot(p[0] - START_X, p[1] - START_Z);
-      if (d < best) { best = d; lane = r; si = k; }
-    });
-  }
-  if (!lane || best > 20) return; // no lane at the start — nothing to line
-
-  // Order the lane's points from the spawn heading toward the bridge (whichever
-  // neighbour runs more north / lower z), then follow that run for WALL_LENGTH.
-  const src = lane.points;
-  const forward = (si < src.length - 1 && (si === 0 || src[si + 1][1] < src[si - 1][1])) ? 1 : -1;
-  const pts = [];
-  for (let k = si; k >= 0 && k < src.length; k += forward) pts.push(src[k]);
-
-  const count = Math.ceil(WALL_LENGTH / WALL_SPACING);
-  const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.95 });
-  const wall = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), mat, count);
-  wall.castShadow = true;
-  wall.receiveShadow = true;
-
-  const offset = lane.width / 2 + 3.2; // set back off the verge, west side
-  let placed = 0;
-  let along = 0;
-  let next = 0;
-  for (let i = 0; i < pts.length - 1 && placed < count; i++) {
-    const [ax, az] = pts[i];
-    const [bx, bz] = pts[i + 1];
-    const segLen = Math.hypot(bx - ax, bz - az);
-    if (segLen < 1e-4) continue;
-    const dx = (bx - ax) / segLen;
-    const dz = (bz - az) / segLen;
-    while (next <= along + segLen && placed < count) {
-      const t = next - along;
-      // Left of the direction of travel (the lane runs north, so this is west).
-      const x = ax + dx * t - (-dz) * offset;
-      const z = az + dz * t - dx * offset;
-      const h = 0.75 + Math.random() * 0.3;
-      composeAt(
-        wall, placed,
-        x, terrainHeight(x, z) + h / 2 - 0.12, z,
-        Math.atan2(-dz, dx) + (Math.random() - 0.5) * 0.08, // long axis along the lane
-        WALL_SPACING + 0.15, h, 0.55,
-      );
-      wall.setColorAt(placed, _color.setHex(0x8a8278).offsetHSL(0, 0, (Math.random() - 0.5) * 0.12));
-      placed++;
-      next += WALL_SPACING;
-    }
-    along += segLen;
-    if (along > WALL_LENGTH) break;
-  }
-  wall.count = placed;
-  group.add(wall);
-}
-
 // ── Flat card foliage — cheap mass greenery ──────────────────────────────────
 // Crossed alpha-textured quads (no real geometry) scattered everywhere off the
 // roads. Individually they're fakes; in the mid distance they fill the world
 // out to feel grown-in. Two draw calls for ~1200 plants.
-const CARD_TREES = 950;
-const CARD_BUSHES = 1310;
+const CARD_TREES = 4500;
+const CARD_BUSHES = 3200;
 
 function createCardFoliage(group) {
   const geo = grassTuftGeometry(); // same crossed-quad shape, taller textures
+
+  const boundaryStats = collectBoundaries(SCATTER);
+  const boundaryLengths = [];
+  let boundaryTotal = 0;
+  for (const edge of boundaryStats.edges) {
+    boundaryTotal += Math.hypot(edge.b[0] - edge.a[0], edge.b[1] - edge.a[1]);
+    boundaryLengths.push(boundaryTotal);
+  }
+  const foliagePoint = () => {
+    if (boundaryStats.edges.length && Math.random() < 0.72) {
+      let lo = 0;
+      let hi = boundaryLengths.length;
+      const target = Math.random() * boundaryTotal;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (boundaryLengths[mid] < target) lo = mid + 1;
+        else hi = mid;
+      }
+      const edge = boundaryStats.edges[Math.min(lo, boundaryStats.edges.length - 1)];
+      const length = Math.hypot(edge.b[0] - edge.a[0], edge.b[1] - edge.a[1]);
+      const t = Math.random();
+      const offset = (Math.random() - 0.5) * 9;
+      return [
+        edge.a[0] + (edge.b[0] - edge.a[0]) * t - (edge.b[1] - edge.a[1]) / length * offset,
+        edge.a[1] + (edge.b[1] - edge.a[1]) * t + (edge.b[0] - edge.a[0]) / length * offset,
+      ];
+    }
+    return randomInScatter();
+  };
 
   // Collect into a bucket grid instead of one map-wide InstancedMesh, so the
   // MID-only LOD ring (src/lod.js) can drop cards both close to the car (where
   // the flatness reads) and far away (past MID) instead of drawing all ~2260
   // cards every frame regardless of distance.
-  const scatter = (count, texture, roadClear, place) => {
+  const scatter = (count, texture, roadClear, place, pointGenerator = foliagePoint) => {
     const mat = new THREE.MeshStandardMaterial({
       map: texture,
       alphaTest: 0.35,
@@ -554,7 +821,7 @@ function createCardFoliage(group) {
     let guard = 0;
     while (placed < count && guard < count * 12) {
       guard++;
-      const [x, z] = randomInScatter();
+      const [x, z] = pointGenerator();
       if (!clearOfWorld(x, z, roadClear)) continue;
       grid.add(x, z, place(x, z));
       placed++;
@@ -577,7 +844,7 @@ function createCardFoliage(group) {
   const treeGrid = scatter(CARD_TREES, createTreeCardTexture(), 9, (x, z) => {
     const h = 5 + Math.random() * 6;
     return {
-      x, y: terrainHeight(x, z) - 0.05, z,
+      x, y: getGroundHeight(x, z) - 0.05, z,
       yaw: Math.random() * Math.PI, sx: h * 0.85, sy: h, sz: h * 0.85,
       darken: -(Math.random() * 0.18),
     };
@@ -586,78 +853,182 @@ function createCardFoliage(group) {
   const bushGrid = scatter(CARD_BUSHES, createBushCardTexture(), 5, (x, z) => {
     const h = 1.3 + Math.random() * 1.4;
     return {
-      x, y: terrainHeight(x, z) - 0.05, z,
+      x, y: getGroundHeight(x, z) - 0.05, z,
       yaw: Math.random() * Math.PI, sx: h * 2.1, sy: h, sz: h * 2.1,
       darken: -(Math.random() * 0.15),
     };
   });
 
-  return { treeGrid, bushGrid };
-}
+  const cropGrid = createBucketGrid();
+  const baleGrid = createBucketGrid();
+  const cropMat = new THREE.MeshStandardMaterial({
+    map: createGrassBladeTexture(), alphaTest: 0.35, side: THREE.DoubleSide, roughness: 0.95,
+  });
+  const baleGeo = new THREE.CylinderGeometry(1, 1, 1, 10);
+  baleGeo.rotateZ(Math.PI / 2);
+  const baleMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1 });
+  const wrappedBaleMat = new THREE.MeshStandardMaterial({ color: 0x2a2a2c, roughness: 0.75 });
 
-// ── Verge shrubs — hedgerow clumps lining every road ─────────────────────────
-// One instanced mesh of squashed spheres walked along the whole network, set
-// back off the tarmac at loose, jittered spacing. Makes the roadsides read as
-// grown-in countryside rather than tarmac laid across an empty field.
-const VERGE_SPACING = 13;
-const VERGE_MAX = 700;
-
-function createVergeShrubs(group) {
-  const geo = new THREE.SphereGeometry(1, 6, 5);
-  const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.95 });
-  const grid = createBucketGrid();
-
-  let placed = 0;
-  for (const road of getRoadNetwork().roads) {
-    const pts = road.points;
-    let carry = VERGE_SPACING * 0.5;
-    for (let i = 0; i < pts.length - 1 && placed < VERGE_MAX; i++) {
-      const [ax, az] = pts[i];
-      const [bx, bz] = pts[i + 1];
-      const segLen = Math.hypot(bx - ax, bz - az);
-      if (segLen < 1e-4) continue;
-      const dx = (bx - ax) / segLen;
-      const dz = (bz - az) / segLen;
-      let t = carry;
-      while (t < segLen && placed < VERGE_MAX) {
-        for (const side of [1, -1]) {
-          if (Math.random() < 0.45) continue; // loose, natural gaps
-          const off = road.width / 2 + 3.5 + Math.random() * 6;
-          const x = ax + dx * t + -dz * side * off;
-          const z = az + dz * t + dx * side * off;
-          if (distanceToNetwork(x, z) < 2) continue;         // clear of crossings
-          if (riverDistance(x, z) < riverHalfWidth(x) + 6) continue;
-          if (quayWeight(x, z) > 0.25) continue;             // no hedgerow clumps on the quay
-          const s = 0.7 + Math.random() * 1.6;
-          grid.add(x, z, {
-            x, y: terrainHeight(x, z) + s * 0.55, z,
-            sx: s * (0.9 + Math.random() * 0.5), sy: s * 0.75, sz: s,
-            yaw: Math.random() * Math.PI,
-            color: new THREE.Color(0x3f7a2e).offsetHSL(
-              (Math.random() - 0.5) * 0.04, (Math.random() - 0.5) * 0.15, (Math.random() - 0.5) * 0.1).getHex(),
-          });
-          placed++;
-          if (placed >= VERGE_MAX) break;
-        }
-        t += VERGE_SPACING * (0.7 + Math.random() * 0.7);
-      }
-      carry = t - segLen;
+  const inside = (poly, x, z) => {
+    let hit = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const [xi, zi] = poly[i];
+      const [xj, zj] = poly[j];
+      if ((zi > z) !== (zj > z) && x < ((xj - xi) * (z - zi)) / (zj - zi) + xi) hit = !hit;
     }
-  }
+    return hit;
+  };
+  const parcelPoint = (poly) => {
+    let minX = Infinity; let maxX = -Infinity; let minZ = Infinity; let maxZ = -Infinity;
+    for (const [x, z] of poly) {
+      minX = Math.min(minX, x); maxX = Math.max(maxX, x);
+      minZ = Math.min(minZ, z); maxZ = Math.max(maxZ, z);
+    }
+    for (let attempt = 0; attempt < 40; attempt++) {
+      const x = minX + Math.random() * (maxX - minX);
+      const z = minZ + Math.random() * (maxZ - minZ);
+      if (inside(poly, x, z) && clearOfWorld(x, z, 5)) return [x, z];
+    }
+    return null;
+  };
 
-  grid.build(group, (items) => {
-    const shrubs = new THREE.InstancedMesh(geo, mat, items.length);
-    shrubs.castShadow = true;
-    shrubs.receiveShadow = true;
-    items.forEach((it, i) => {
-      composeAt(shrubs, i, it.x, it.y, it.z, it.yaw, it.sx, it.sy, it.sz);
-      shrubs.setColorAt(i, _color.setHex(it.color));
-    });
-    shrubs.instanceColor.needsUpdate = true;
-    return shrubs;
+  // The texture carries the fine stems; the lattice carries the visible field
+  // direction without creating tens of thousands of single-stem instances.
+  let cropCount = 0;
+  forEachParcel(SCATTER, (i, j, poly) => {
+    const use = landUseOf(i, j);
+    if (!['cereal', 'rape', 'meadow', 'rough'].includes(use.key)) return;
+    const angle = fieldAngleOf(i, j);
+    const spacing = use.key === 'rough' ? 9 : use.key === 'meadow' ? 6 : 5.5;
+    const [cx, cz] = poly.reduce((sum, point) => [sum[0] + point[0], sum[1] + point[1]], [0, 0]).map((v) => v / poly.length);
+    for (let row = -3; row <= 3 && cropCount < 9000; row++) {
+      for (let step = -12; step <= 12 && cropCount < 9000; step++) {
+        const along = step * spacing + (Math.random() - 0.5) * spacing * 0.35;
+        const across = row * spacing + (Math.random() - 0.5) * spacing * 0.35;
+        const x = cx + Math.cos(angle) * along - Math.sin(angle) * across;
+        const z = cz + Math.sin(angle) * along + Math.cos(angle) * across;
+        if (!inside(poly, x, z) || !clearOfWorld(x, z, 5)) continue;
+        const h = use.key === 'meadow' ? 1.2 : use.key === 'rough' ? 0.9 : 1.35;
+        cropGrid.add(x, z, {
+          x, z, y: getGroundHeight(x, z) - 0.03, yaw: angle,
+          sx: use.key === 'rape' ? 1.5 : 1.15, sy: h, sz: 1.15,
+          color: use.key === 'rape' ? 0xc3b83a : use.key === 'cereal' ? 0xc4a84d : 0x6e994e,
+        });
+        cropCount++;
+      }
+    }
   });
 
-  return grid;
+  let baleCount = 0;
+  forEachParcel(SCATTER, (i, j, poly) => {
+    if (landUseOf(i, j).key !== 'mown') return;
+    const angle = fieldAngleOf(i, j);
+    for (let k = 0; k < 18; k++) {
+      const point = parcelPoint(poly);
+      if (!point) continue;
+      baleGrid.add(point[0], point[1], {
+        x: point[0], z: point[1], y: getGroundHeight(point[0], point[1]) + 0.74,
+        yaw: angle + (Math.random() - 0.5) * 0.12, wrapped: Math.random() < 0.12,
+      });
+      baleCount++;
+    }
+  });
+
+  cropGrid.build(group, (items) => {
+    const mesh = new THREE.InstancedMesh(geo, cropMat, items.length);
+    mesh.receiveShadow = true;
+    items.forEach((it, index) => {
+      composeAt(mesh, index, it.x, it.y, it.z, it.yaw, it.sx, it.sy, it.sz);
+      mesh.setColorAt(index, _color.setHex(it.color).offsetHSL(0, 0, (Math.random() - 0.5) * 0.08));
+    });
+    mesh.instanceColor.needsUpdate = true;
+    return mesh;
+  });
+  baleGrid.build(group, (items) => {
+    const normal = items.filter((it) => !it.wrapped);
+    const wrapped = items.filter((it) => it.wrapped);
+    const make = (list, material) => {
+      if (!list.length) return null;
+      const mesh = new THREE.InstancedMesh(baleGeo, material, list.length);
+      mesh.castShadow = false;
+      list.forEach((it, index) => composeAt(mesh, index, it.x, it.y, it.z, it.yaw, 0.75, 1.2, 0.75));
+      return mesh;
+    };
+    const cellGroup = new THREE.Group();
+    const normalMesh = make(normal, baleMat);
+    const wrappedMesh = make(wrapped, wrappedBaleMat);
+    if (normalMesh) cellGroup.add(normalMesh);
+    if (wrappedMesh) cellGroup.add(wrappedMesh);
+    return cellGroup;
+  });
+
+  console.info(`Field props: ${cropCount} crop clumps, ${baleCount} hay bales`);
+  return { treeGrid, bushGrid, cropGrid, baleGrid };
+}
+
+function createFarms(group) {
+  const candidates = [];
+  const nearestRoad = (x, z) => {
+    let best = Infinity;
+    let target = null;
+    for (const road of getRoadNetwork().roads) {
+      for (const [rx, rz] of road.points) {
+        const distance = Math.hypot(x - rx, z - rz);
+        if (distance < best) { best = distance; target = [rx, rz]; }
+      }
+    }
+    return { distance: best, target };
+  };
+  const slopeAt = (x, z) => {
+    const dx = getGroundHeight(x + 3, z) - getGroundHeight(x - 3, z);
+    const dz = getGroundHeight(x, z + 3) - getGroundHeight(x, z - 3);
+    return Math.hypot(dx, dz) / 6;
+  };
+  forEachParcel(SCATTER, (i, j, poly) => {
+    if (landUseOf(i, j).key === 'woodland') return;
+    for (const [x, z] of poly) {
+      const road = nearestRoad(x, z);
+      if (!road.target || road.distance > 260 || slopeAt(x, z) > 0.12) continue;
+      if (!clearOfWorld(x, z, 8) || Math.hypot(x, z - TOWN_CZ) < 420) continue;
+      candidates.push({ x, z, road, score: road.distance + slopeAt(x, z) * 500 });
+    }
+  });
+  candidates.sort((a, b) => a.score - b.score);
+  const farms = [];
+  for (const candidate of candidates) {
+    if (farms.some((farm) => Math.hypot(farm.x - candidate.x, farm.z - candidate.z) < 120)) continue;
+    farms.push(candidate);
+    if (farms.length >= 9) break;
+  }
+  if (!farms.length) return;
+
+  const houseGeo = new THREE.BoxGeometry(1, 1, 1);
+  const barnGeo = new THREE.BoxGeometry(1, 1, 1);
+  const roofGeo = new THREE.BoxGeometry(1, 1, 1);
+  const yardGeo = new THREE.BoxGeometry(1, 1, 1);
+  const trackGeo = new THREE.BoxGeometry(1, 1, 1);
+  const stoneMat = new THREE.MeshStandardMaterial({ color: 0x938b78, roughness: 0.92 });
+  const barnMat = new THREE.MeshStandardMaterial({ color: 0x6d604b, roughness: 0.9 });
+  const roofMat = new THREE.MeshStandardMaterial({ color: 0x343738, roughness: 0.85 });
+  const yardMat = new THREE.MeshStandardMaterial({ color: 0x8b806d, roughness: 1 });
+  const trackMat = new THREE.MeshStandardMaterial({ color: 0x76684f, roughness: 1 });
+  const houses = new THREE.InstancedMesh(houseGeo, stoneMat, farms.length);
+  const barns = new THREE.InstancedMesh(barnGeo, barnMat, farms.length);
+  const roofs = new THREE.InstancedMesh(roofGeo, roofMat, farms.length * 2);
+  const yards = new THREE.InstancedMesh(yardGeo, yardMat, farms.length);
+  const tracks = new THREE.InstancedMesh(trackGeo, trackMat, farms.length);
+  for (let i = 0; i < farms.length; i++) {
+    const farm = farms[i];
+    const angle = Math.atan2(farm.road.target[1] - farm.z, farm.road.target[0] - farm.x);
+    composeAt(houses, i, farm.x, getGroundHeight(farm.x, farm.z) + 3.2, farm.z, angle, 9, 6.4, 7);
+    composeAt(barns, i, farm.x + Math.cos(angle + Math.PI / 2) * 10, getGroundHeight(farm.x, farm.z) + 2.2, farm.z + Math.sin(angle + Math.PI / 2) * 10, angle, 20, 4.4, 8);
+    for (let side = -1; side <= 1; side += 2) composeAt(roofs, i * 2 + (side > 0 ? 1 : 0), farm.x + side * 2.2, getGroundHeight(farm.x, farm.z) + 6.5, farm.z, angle, 9.8, 0.45, 7.8);
+    composeAt(yards, i, farm.x, getGroundHeight(farm.x, farm.z) + 0.04, farm.z + 4, angle, 28, 0.08, 24);
+    const trackLength = farm.road.distance;
+    composeAt(tracks, i, (farm.x + farm.road.target[0]) / 2, getGroundHeight(farm.x, farm.z) - 0.01, (farm.z + farm.road.target[1]) / 2, angle, 3.5, 0.05, trackLength);
+  }
+  group.add(houses, barns, roofs, yards, tracks);
+  console.info(`Farms: ${farms.length} farm clusters`);
 }
 
 // ── Distant hills — the horizon backdrop ─────────────────────────────────────
@@ -719,7 +1090,7 @@ function createDistantHills(group) {
     if (distanceToNetwork(x, z) < reach + 40) continue;
 
     // Sink the dome so only its upper hillside shows above the ground contour.
-    composeAt(hills, placed, x, terrainHeight(x, z) - h * 0.40, z, Math.random() * Math.PI, w, h, d);
+    composeAt(hills, placed, x, getGroundHeight(x, z) - h * 0.40, z, Math.random() * Math.PI, w, h, d);
     // Deep wooded greens, kept dark + a touch desaturated so the fog haze can't
     // wash them lighter than the sky behind. Slight variation for depth.
     hills.setColorAt(placed, _color.setHex(0x3f5029).offsetHSL(

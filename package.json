@@ -7,9 +7,13 @@
     "bake": "node scripts/bake-roads.mjs",
     "contours": "node scripts/bake-contours.mjs",
     "bake:bridge": "node scripts/bake-bridge.mjs",
+    "bake:terrain": "node scripts/bake-terrain.mjs",
     "check-gradient": "node scripts/check-gradient.mjs",
-    "dev": "node scripts/bake-roads.mjs && node scripts/bake-bridge.mjs && vite",
-    "build": "node scripts/bake-roads.mjs && node scripts/bake-bridge.mjs && vite build",
+    "check-gradient:cached": "node scripts/check-gradient-cached.mjs",
+    "check-terrain": "node scripts/check-terrain-cache.mjs",
+    "check-terrain:regen": "node scripts/check-terrain-regeneration.mjs",
+    "dev": "node scripts/bake-roads.mjs && node scripts/bake-bridge.mjs && node scripts/bake-terrain.mjs && vite",
+    "build": "node scripts/bake-roads.mjs && node scripts/bake-bridge.mjs && node scripts/bake-terrain.mjs && vite build",
     "preview": "vite preview"
   },
   "dependencies": {

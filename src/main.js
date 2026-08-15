@@ -10,7 +10,7 @@ import { createSky, SUN_POSITION, HORIZON_FOG_COLOR } from './skybox.js';
 import { createEnvironment } from './environment.js';
 import { createWater } from './water.js';
 import { createBirds } from './birds.js';
-import { buildRoads, ROAD_LIFT } from './roads.js';
+import { buildRoads, nearestRoadCorridor, ROAD_LIFT } from './roads.js';
 import { DrivingControls } from './controls.js';
 import { loadFont } from './text3d.js';
 import { createDomainText, linkObjects } from './links.js';
@@ -18,10 +18,9 @@ import { createMinimap } from './minimap.js';
 import { createHud } from './hud.js';
 import { createFullMap } from './fullmap.js';
 import { createTireEffects } from './effects.js';
+import { createRoadCorridors } from './boundaries.js';
 import {
-  terrainHeight,
   GROUND_BASE,
-  groundHeight,
   bridgeSurfaceHeight,
   bridgeWeight,
   onBridgeRoadway,
@@ -30,6 +29,7 @@ import {
   START_X,
   START_Z,
 } from './terrain.js';
+import { getGroundHeight, getTerrainHeight, getTerrainNormal, loadTerrainCache } from './terrain-surface.js';
 
 // Task 12: groundHeight() now plunges to a riverbed 4m under the water surface
 // (see the gorge-floor comment where this is used, in animate()). Clamp it so
@@ -40,7 +40,48 @@ import {
 // estuary). A fixed -19.5 floor would have held the car 4.5m ABOVE the eastern
 // water surface — driving on air — and 11.5m BELOW the western one.
 function clampedGroundHeight(x, z) {
-  return Math.max(groundHeight(x, z), waterSurfaceY(x) - 1);
+  return Math.max(getGroundHeight(x, z), waterSurfaceY(x) - 1);
+}
+
+const CONTAIN_SOFT = 26;
+const CONTAIN_HARD = 150;
+const CONTAIN_RAMP = 1.1;
+const CONTAIN_MAX_DIST = 14;
+
+function applyCorridorContainment(car, dt) {
+  const hit = nearestRoadCorridor(car.position.x, car.position.z);
+  if (!hit || hit.centreDistance > CONTAIN_MAX_DIST) return;
+  const boundary = hit.road.width / 2 + hit.style.offset;
+  const penetration = hit.centreDistance - boundary;
+  if (penetration <= 0) return;
+
+  const direction = Math.sign(hit.lateral) || 1;
+  const strength = (hit.style.collide === 'hard' ? CONTAIN_HARD : CONTAIN_SOFT)
+    * Math.min(1, penetration / CONTAIN_RAMP);
+  const amount = strength * dt * dt;
+  car.position.x -= hit.normalX * direction * amount;
+  car.position.z -= hit.normalZ * direction * amount;
+
+  if (hit.style.collide === 'hard') {
+    const heading = car.userData.heading ?? 0;
+    const outwardX = hit.normalX * direction;
+    const outwardZ = hit.normalZ * direction;
+    const velocityHeading = car.userData.velHeading ?? heading;
+    const velocityX = -Math.sin(velocityHeading) * car.userData.speed;
+    const velocityZ = -Math.cos(velocityHeading) * car.userData.speed;
+    const outwardSpeed = velocityX * outwardX + velocityZ * outwardZ;
+    if (outwardSpeed > 0) {
+      const dampedX = velocityX - outwardX * outwardSpeed * 0.75;
+      const dampedZ = velocityZ - outwardZ * outwardSpeed * 0.75;
+      car.userData.speed = Math.sign(car.userData.speed) * Math.hypot(dampedX, dampedZ);
+      car.userData.velHeading = Math.atan2(-dampedX, -dampedZ);
+      if ((car.userData.scrapeCooldown ?? 0) <= 0) {
+        tireEffects.scrape(car.position);
+        car.userData.scrapeCooldown = 0.18;
+      }
+    }
+  }
+  car.userData.scrapeCooldown = Math.max(0, (car.userData.scrapeCooldown ?? 0) - dt);
 }
 
 // --- Scene setup ---
@@ -125,10 +166,18 @@ scene.add(fillLight);
 
 // --- Sky, Environment, Water ---
 const sky = createSky(scene);
+await loadTerrainCache();
 const environment = createEnvironment(scene);
 const water = createWater(scene);
 const birds = createBirds(scene); // a few silhouettes circling over the valley
 const roads = buildRoads(scene); // road network baked from design/roads.svg
+const perfParams = new URLSearchParams(window.location.search);
+const corridorsDisabled = import.meta.env.DEV && perfParams.has('noCorridors');
+if (corridorsDisabled) {
+  console.info('[perf] road corridors disabled for A/B comparison');
+} else {
+  environment.setRoadCorridors(createRoadCorridors(scene));
+}
 
 // --- Car ---
 // Start on the southern approach road (see roads.source.js + terrain.js).
@@ -141,7 +190,7 @@ car.userData.heading = -6.2308259; // 357° compass bearing, facing north
 car.userData.lean = 0;
 car.userData.speed = 0;
 // Sit on the tarmac at the start point (model bottom is 0.5 below the group).
-car.position.set(START_X, terrainHeight(START_X, START_Z) - GROUND_BASE + ROAD_LIFT, START_Z);
+car.position.set(START_X, getTerrainHeight(START_X, START_Z) - GROUND_BASE + ROAD_LIFT, START_Z);
 scene.add(car);
 
 // Open on the inspo composition: camera low, tight off the rear-right quarter.
@@ -163,7 +212,7 @@ const tireEffects = createTireEffects(scene);
 let debugTp = null;
 if (import.meta.env.DEV) {
   import('./debug-teleport.js').then((m) => {
-    debugTp = m.installDebugTeleport({ car, camera });
+    debugTp = m.installDebugTeleport({ car, camera, environment });
   });
 }
 
@@ -274,6 +323,69 @@ let elapsed = 0;
 // per frame instead, so the count accumulates across the whole frame.
 if (import.meta.env.DEV) renderer.info.autoReset = false;
 let lastStatsLog = 0;
+let perfRun = null;
+
+function percentile(values, fraction) {
+  if (!values.length) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.min(sorted.length - 1, Math.floor((sorted.length - 1) * fraction))];
+}
+
+function finishPerfRun(reason = 'complete') {
+  if (!perfRun) return;
+  const run = perfRun;
+  perfRun = null;
+  const duration = (performance.now() - run.startedAt) / 1000;
+  const result = {
+    reason,
+    seconds: Math.round(duration * 100) / 100,
+    frames: run.frameMs.length,
+    fps: Math.round(run.frameMs.length / duration * 10) / 10,
+    frameMs: {
+      p50: Math.round(percentile(run.frameMs, 0.50) * 100) / 100,
+      p95: Math.round(percentile(run.frameMs, 0.95) * 100) / 100,
+      p99: Math.round(percentile(run.frameMs, 0.99) * 100) / 100,
+      max: Math.round(Math.max(...run.frameMs, 0) * 100) / 100,
+    },
+    renderMs: {
+      p50: Math.round(percentile(run.renderMs, 0.50) * 100) / 100,
+      p95: Math.round(percentile(run.renderMs, 0.95) * 100) / 100,
+      max: Math.round(Math.max(...run.renderMs, 0) * 100) / 100,
+    },
+    drawCalls: {
+      p50: Math.round(percentile(run.calls, 0.50)),
+      p95: Math.round(percentile(run.calls, 0.95)),
+      max: Math.max(...run.calls, 0),
+    },
+    triangles: {
+      p50: Math.round(percentile(run.triangles, 0.50)),
+      p95: Math.round(percentile(run.triangles, 0.95)),
+      max: Math.max(...run.triangles, 0),
+    },
+  };
+  console.log('[perf] result', result);
+  return result;
+}
+
+if (import.meta.env.DEV) {
+  window.perf = {
+    start(seconds = 10) {
+      perfRun = {
+        startedAt: performance.now(),
+        endAt: performance.now() + seconds * 1000,
+        frameMs: [],
+        renderMs: [],
+        calls: [],
+        triangles: [],
+      };
+      console.log(`[perf] recording ${seconds}s; drive the same route, then wait for the result`);
+    },
+    stop() {
+      return finishPerfRun('manual');
+    },
+  };
+}
+
 function logRendererStats() {
   if (elapsed - lastStatsLog < 1) return;
   lastStatsLog = elapsed;
@@ -284,10 +396,12 @@ function logRendererStats() {
 function animate() {
   requestAnimationFrame(animate);
 
+  const frameStartedAt = performance.now();
   const dt = clock.getDelta();
   elapsed += dt;
 
   controls.update(car, dt);
+  applyCorridorContainment(car, dt);
 
   // --- Terrain follow: drop the car onto the contour and bank it with the slope ---
   {
@@ -335,7 +449,9 @@ function animate() {
     car.position.y = surfaceY - GROUND_BASE + ROAD_LIFT;
 
     const heading = car.userData.heading ?? 0;
-    const normal = normalFromHeight(heightFn, gx, gz);
+    const normal = onDeck
+      ? normalFromHeight(heightFn, gx, gz)
+      : getTerrainNormal(gx, gz);
 
     // Flat heading direction, projected onto the terrain plane.
     const fwd = new THREE.Vector3(-Math.sin(heading), 0, -Math.cos(heading));
@@ -436,7 +552,7 @@ function animate() {
 
   // Never let the camera dip below the ground it's flying over. (Ground, not the
   // deck-inclusive height, so the chase cam can follow the car under the bridge.)
-  const minCamY = groundHeight(targetCamPos.x, targetCamPos.z) + 0.8;
+  const minCamY = getGroundHeight(targetCamPos.x, targetCamPos.z) + 0.8;
   if (targetCamPos.y < minCamY) targetCamPos.y = minCamY;
 
   // Smoothly move camera toward target
@@ -456,7 +572,16 @@ function animate() {
   debugTp?._applyCamera(camera);
 
   if (import.meta.env.DEV) renderer.info.reset();
+  const renderStartedAt = performance.now();
   composer.render();
+  if (perfRun) {
+    const now = performance.now();
+    perfRun.frameMs.push(now - frameStartedAt);
+    perfRun.renderMs.push(now - renderStartedAt);
+    perfRun.calls.push(renderer.info.render.calls);
+    perfRun.triangles.push(renderer.info.render.triangles);
+    if (now >= perfRun.endAt) finishPerfRun();
+  }
   if (import.meta.env.DEV) logRendererStats();
 }
 

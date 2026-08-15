@@ -60,6 +60,7 @@ const ROAD_SOURCE_RAW = [
     // Outside the corridor bridgeSurfaceHeight() === groundHeight(), so this flag
     // only affects the 212m that is actually the approach.
     class: 'street',
+    type: 'country_road',
     width: 12,
     deck: true,
     points: [
@@ -100,6 +101,7 @@ const ROAD_SOURCE_RAW = [
   {
     // was bake index 1 / C1 — 6289m, x -1041..1348, z -260..797
     class: 'lane',
+    type: 'country_road',
     width: 7.5,
     points: [
       [-901.3, -260], [-906.6, -256.8], [-911.4, -253.7], [-916.9, -249.8],
@@ -231,6 +233,7 @@ const ROAD_SOURCE_RAW = [
   {
     // was bake index 2 / C5 — 1068m, x 8..853, z -86..155
     class: 'lane',
+    type: 'country_road',
     width: 7.5,
     points: [
       [8, 50], [153, 33.6], [167.7, 32.2], [181.8, 31.4],
@@ -258,6 +261,7 @@ const ROAD_SOURCE_RAW = [
   {
     // was bake index 3 / A1 — 62m, x 0..0, z -152..-90
     class: 'arterial',
+    type: 'bridge_road',
     width: 18,
     points: [
       [0, -90], [0, -152],
@@ -266,6 +270,7 @@ const ROAD_SOURCE_RAW = [
   {
     // was bake index 4 / A1 — 148m, x -1..1, z -300..-152
     class: 'arterial',
+    type: 'bridge_road',
     width: 18,
     points: [
       [0, -152], [0.9, -166.5], [1.2, -183.5], [0.8, -203],
@@ -276,11 +281,12 @@ const ROAD_SOURCE_RAW = [
   {
     // was bake index 5 / A1 — 114m, x -0..4, z -416..-303
     class: 'arterial',
+    type: 'bridge_road',
     width: 18,
     points: [
       [-0.2, -302.6], [0.8, -311], [1.4, -318.6], [2.3, -357],
       [3.8, -384.6], [4.1, -392.4], [3.9, -399.8], [3.4, -404.9],
-      [2.8, -408.2], [2, -411.4], [0.5, -415.9],
+      [2.8, -408.2], [2, -411.4], [0.5, -415.9], [0, -430],
     ],
   },
   {
@@ -308,12 +314,14 @@ const ROAD_SOURCE_RAW = [
     // startAt/endAt are points ON those two roads, so the weld pass ties this
     // into the network instead of leaving 16-18m near-misses at each end.
     class: 'street',
+    type: 'quay_road',
     width: 12,
     points: B1_RIVER_VALLEY,
   },
   {
     // was bake index 7 / C3 — 3150m, x -125..1139, z -978..-201
     class: 'lane',
+    type: 'town_road',
     width: 7.5,
     // trimmed at B1: this lane used to run 47m past it, down to where B1 sat in the water
     points: trimAtCrossing([
@@ -385,6 +393,7 @@ const ROAD_SOURCE_RAW = [
   {
     // was bake index 8 / C1 — 1444m, x -895..504, z -387..-263
     class: 'lane',
+    type: 'country_road',
     width: 7.5,
     // trimmed at B1: overshot 52m past it toward the channel
     points: trimAtCrossing([
@@ -414,6 +423,7 @@ const ROAD_SOURCE_RAW = [
   {
     // was bake index 9 / C2 — 3514m, x -1084..816, z -1196..-109
     class: 'lane',
+    type: 'town_road',
     width: 7.5,
     points: [
       [-368.3, -151.5], [-380.7, -146.7], [-393.9, -142], [-407.9, -137.3],
@@ -483,6 +493,7 @@ const ROAD_SOURCE_RAW = [
   {
     // was bake index 10 / C6 — 948m, x -1076..-145, z -575..-461
     class: 'lane',
+    type: 'town_road',
     width: 7.5,
     points: [
       [-1075.9, -574.7], [-1062.5, -575.2], [-1048.7, -575.2], [-1035.4, -574.7],
@@ -502,6 +513,7 @@ const ROAD_SOURCE_RAW = [
   {
     // was bake index 11 / C8 — 808m, x -431..-57, z -1101..-472
     class: 'lane',
+    type: 'town_road',
     width: 12,
     points: [
       [-431.1, -1100.8], [-424.9, -1090.8], [-419.5, -1081.1], [-414.8, -1072],
@@ -525,6 +537,7 @@ const ROAD_SOURCE_RAW = [
   {
     // was bake index 12 / C7 — 887m, x 184..1033, z 313..426
     class: 'lane',
+    type: 'country_road',
     width: 7.5,
     points: [
       [184.2, 361], [196.4, 358.4], [207.8, 356.7], [218.4, 355.5],
@@ -549,6 +562,7 @@ const ROAD_SOURCE_RAW = [
   {
     // was bake index 13 / C1 — 2110m, x -1053..2, z 112..654
     class: 'lane',
+    type: 'country_road',
     width: 7.5,
     points: [
       [-817.2, 654.3], [-827.8, 652.1], [-838, 649.7], [-847.9, 647.2],
@@ -611,6 +625,7 @@ const ROAD_SOURCE_RAW = [
   {
     // was bake index 14 / C12 — 450m, x -907..-517, z 100..268
     class: 'lane',
+    type: 'country_road',
     width: 7.5,
     points: [
       [-907.3, 99.9], [-907.4, 105.5], [-907.3, 110.7], [-906.9, 115.5],
@@ -629,6 +644,7 @@ const ROAD_SOURCE_RAW = [
   {
     // was bake index 15 / C2 — 575m, x -362..-328, z -729..-156
     class: 'lane',
+    type: 'town_road',
     width: 7.5,
     points: [
       [-362, -155.5], [-361.6, -199], [-360.9, -243.7], [-359.8, -288.8],
@@ -641,19 +657,21 @@ const ROAD_SOURCE_RAW = [
   {
     // was bake index 16 / C18 — 250m, x 61..311, z -483..-471
     class: 'lane',
+    type: 'town_road',
     width: 7.5,
     points: [
       [310.6, -482.9], [280.4, -479.3], [249.1, -476.2], [216.5, -473.7],
       [186.6, -472.1], [154.6, -470.9], [123.6, -470.5], [91.6, -470.7],
-      [60.8, -471.6],
+      [60.8, -471.6], [42, -472],
     ],
   },
   {
     // was bake index 17 / C13 — 434m, x 42..110, z -933..-524
     class: 'lane',
+    type: 'town_road',
     width: 7.5,
     points: [
-      [41.5, -523.9], [56.2, -541.3], [68.4, -555.1], [80.9, -568.3],
+      [0, -514], [41.5, -523.9], [56.2, -541.3], [68.4, -555.1], [80.9, -568.3],
       [95.2, -582.1], [99.1, -586.8], [101.8, -590.9], [103.1, -593.1],
       [104.3, -595.4], [106.2, -600], [108.2, -606.6], [109.3, -612.7],
       [109.9, -618.2], [109.9, -624.2], [109.3, -641.6], [108.4, -672.8],
@@ -663,6 +681,7 @@ const ROAD_SOURCE_RAW = [
   {
     // was bake index 18 / C4 — 1143m, x -400..370, z -836..-376
     class: 'lane',
+    type: 'town_road',
     width: 7.5,
     points: [
       [367.5, -376.2], [370.2, -716.7], [309.8, -717.8], [249, -718.3],
@@ -674,6 +693,7 @@ const ROAD_SOURCE_RAW = [
   {
     // was bake index 19 / C14 — 308m, x -242..-192, z -478..-190
     class: 'lane',
+    type: 'town_road',
     width: 7.5,
     // trimmed at B1: overshot 61m past it toward the channel
     points: trimAtCrossing([
@@ -683,6 +703,7 @@ const ROAD_SOURCE_RAW = [
   {
     // was bake index 20 / C19 — 240m, x 228..235, z -471..-231
     class: 'lane',
+    type: 'town_road',
     width: 7.5,
     points: [
       [235.5, -230.9], [227.5, -471.2],
@@ -691,6 +712,7 @@ const ROAD_SOURCE_RAW = [
   {
     // was bake index 21 / C15 — 301m, x 117..363, z -423..-340
     class: 'lane',
+    type: 'town_road',
     width: 7.5,
     points: [
       [117.1, -339.5], [117.1, -392.5], [362.7, -423.4],
@@ -699,6 +721,7 @@ const ROAD_SOURCE_RAW = [
   {
     // was bake index 22 / C11 — 457m, x 111..500, z -605..-490
     class: 'lane',
+    type: 'town_road',
     width: 7.5,
     points: [
       [110.9, -605.4], [362.7, -604.6], [436.9, -603.7], [500.5, -489.7],
@@ -707,6 +730,7 @@ const ROAD_SOURCE_RAW = [
   {
     // was bake index 23 / C10 — 610m, x -481..-301, z -459..113
     class: 'lane',
+    type: 'town_road',
     width: 7.5,
     points: [
       [-300.8, 113], [-365.1, -12.2], [-387.6, -63.3], [-406.2, -104.7],
@@ -714,12 +738,13 @@ const ROAD_SOURCE_RAW = [
       [-456.7, -217.3], [-462.4, -232.4], [-466.6, -244.9], [-468.7, -252.2],
       [-471.2, -262.2], [-473.3, -272.4], [-475.1, -282.7], [-476.6, -293],
       [-478.1, -305.6], [-479.2, -317.9], [-480.1, -331.7], [-480.8, -349.8],
-      [-481, -369.3], [-478.4, -458.8],
+      [-481, -369.3], [-478.4, -458.8], [-142.69, -481.02], [-42, -472],
     ],
   },
   {
     // was bake index 24 / C16 — 305m, x -333..-106, z -39..45
     class: 'lane',
+    type: 'country_road',
     width: 7.5,
     points: [
       [-333.2, 44.8], [-294.8, 40], [-106, 38.3], [-117.9, -38.5],
@@ -728,6 +753,7 @@ const ROAD_SOURCE_RAW = [
   {
     // was bake index 25 / C17 — 291m, x 601..823, z -43..47
     class: 'lane',
+    type: 'country_road',
     width: 7.5,
     points: [
       [822.9, -3], [633, 46.5], [601.2, -42.7],
@@ -736,6 +762,7 @@ const ROAD_SOURCE_RAW = [
   {
     // was bake index 26 / C20 — 96m, x 633..660, z 47..139
     class: 'lane',
+    type: 'country_road',
     width: 7.5,
     points: [
       [659.5, 139.3], [633, 46.5],
@@ -744,9 +771,25 @@ const ROAD_SOURCE_RAW = [
   {
     // was bake index 27 / C9 — 633m, x -265..368, z -665..-659
     class: 'lane',
+    type: 'town_road',
     width: 7.5,
     points: [
       [368, -659.1], [-265.4, -665.1],
+    ],
+  },
+  {
+    // South town roundabout: the large four-arm junction between A1, C7, C17
+    // and C13. The first point is repeated at the end so the ring is closed.
+    class: 'street',
+    type: 'roundabout',
+    width: 14,
+    name: 'South Town Roundabout',
+    points: [
+      [0, -430], [16.1, -433.2], [29.7, -442.3], [39.2, -456.1],
+      [42, -472], [39.2, -487.9], [29.7, -501.7], [16.1, -510.8],
+      [0, -514], [-16.1, -510.8], [-29.7, -501.7], [-39.2, -487.9],
+      [-42, -472], [-39.2, -456.1], [-29.7, -442.3], [-16.1, -433.2],
+      [0, -430],
     ],
   },
 ];
@@ -783,7 +826,62 @@ function stretchSouth(points) {
 export const ROAD_SOURCE = ROAD_SOURCE_RAW.map((road) => ({
   ...road,
   points: stretchSouth(road.points),
-}));
+})).flatMap((road, index) => {
+  const plans = {
+    10: [
+      { end: 33, id: 'C8-western-town', name: 'East-West Avenue', type: 'town_road' },
+      { end: Infinity, id: 'C8-avenue', name: 'East-West Avenue', type: 'town_avenue', width: 12 },
+    ],
+    1: [
+      { end: 14, id: 'C1-western-approach', name: 'Western Outer Route', type: 'country_road' },
+      { end: 35, id: 'C1-western-bridge', name: 'Western Outer Route', type: 'bridge_road' },
+      { end: 93, id: 'C1-river-approach', name: 'Western Outer Route', type: 'country_road' },
+      { end: 141, id: 'C1-riverside', name: 'Western Outer Route', type: 'quay_road' },
+      { end: Infinity, id: 'C1-country', name: 'Western Outer Route', type: 'country_road' },
+    ],
+    7: [
+      { end: 6, id: 'C3-town', name: 'South-West Town Route', type: 'town_road' },
+      { end: Infinity, id: 'C3-country', name: 'South-West Town Route', type: 'country_road' },
+    ],
+    9: [
+      { end: 16, id: 'C2-quayside', name: 'South Valley Route', type: 'quay_road' },
+      { end: Infinity, id: 'C2-country', name: 'South Valley Route', type: 'country_road' },
+    ],
+    16: [
+      { end: Infinity, id: 'C17-avenue', name: 'East-West Avenue', type: 'town_avenue', width: 12 },
+    ],
+    24: [
+      { end: 2, id: 'C15-town', name: 'North-West Town Link', type: 'town_road' },
+      { end: Infinity, id: 'C15-quayside', name: 'North-West Town Link', type: 'quay_road' },
+    ],
+    23: [
+      { end: 21, id: 'C10-western-town', name: 'East-West Avenue', type: 'town_road' },
+      { end: Infinity, id: 'C10-avenue', name: 'East-West Avenue', type: 'town_avenue', width: 12 },
+    ],
+  }[index];
+  if (!plans) return [{ ...road, id: road.id ?? `road-${index}` }];
+
+  const segments = [];
+  let start = 0;
+  for (const plan of plans) {
+    const end = Math.min(plan.end, road.points.length - 1);
+    const points = road.points.slice(start, end + 1);
+    if (points.length >= 2) {
+      segments.push({
+        ...road,
+        id: plan.id,
+        type: plan.type,
+        width: plan.width ?? road.width,
+        points,
+      });
+    }
+    start = end;
+    if (end === road.points.length - 1) break;
+  }
+  return segments;
+}).map((road) => road.type === 'country_road'
+  ? { ...road, width: Math.max(road.width, 8.5) }
+  : road);
 
 /** Sky-link anchors — the site's navigation. Each must stay near a road the
  *  player will actually drive, and visible from the start point. */

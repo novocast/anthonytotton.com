@@ -187,10 +187,10 @@ function buildEnvMap(renderer) {
 function buildMaterialOverrides() {
   const paint = new THREE.MeshPhysicalMaterial({
     color: MARIANA_BLUE,
-    metalness: 0.6,
-    roughness: 0.35,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.08,
+    metalness: 0.38,
+    roughness: 0.48,
+    clearcoat: 0.35,
+    clearcoatRoughness: 0.25,
   });
   const glass = new THREE.MeshPhysicalMaterial({
     color: 0x8faccc,
@@ -270,7 +270,7 @@ export async function upgradeCarModel(car, renderer) {
       'AluminumBrushed.001', 'HeadlightReflector', 'BlackTrim',
     ]) {
       overrides[name].envMap = envMap;
-      overrides[name].envMapIntensity = name === 'Body' ? 1.0 : 0.8;
+      overrides[name].envMapIntensity = name === 'Body' ? 0.12 : 0.08;
     }
   }
 

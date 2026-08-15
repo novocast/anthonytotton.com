@@ -1,6 +1,16 @@
 import * as THREE from 'three';
 import roadData from './roads.data.json';
-import { createRoadTexture, createRoadBumpTexture, createBuildingTexture } from './textures.js';
+import {
+  createRoadTexture,
+  createRoadBumpTexture,
+  createBuildingTexture,
+  createGlassFacadeTexture,
+  createGlassRoughnessTexture,
+  createLitWindowTexture,
+  createRoomAtlasTexture,
+  createSkyEnvMap,
+} from './textures.js';
+import { SUN_POSITION } from './skybox.js';
 import {
   terrainHeight,
   groundHeight,
@@ -14,6 +24,8 @@ import {
 import { composeAt, composeAtLookAt } from './instancing.js';
 import { createBucketGrid } from './buckets.js';
 import { LOD } from './lod.js';
+import { getGroundHeight } from './terrain-surface.js';
+import { createRoadGrid } from './roadgrid.js';
 
 const _color = new THREE.Color();
 
@@ -67,21 +79,46 @@ const TILE = 16; // world units of road covered by one texture repeat (length)
 // deckBridges === null means "ride every corridor" (a data-deck="true" override
 // the geometry couldn't attribute), which is exactly the old behaviour.
 function heightFnFor(road) {
-  if (!road.deck) return groundHeight;
+  if (!road.deck) return getGroundHeight;
   const which = road.deckBridges;
   if (!which || !which.length) return terrainHeight;
   const subset = which.map((i) => BRIDGES[i]);
   return (x, z) => bridgeSurfaceHeight(x, z, subset);
 }
 
-// City centre (world) — town buildings taper in height with distance from here.
-// Kept in sync with the ring-road centre in design/roads.svg.
+export function roadHeightAt(road) {
+  return heightFnFor(road);
+}
+
+// Current town anchor in the world-space road source. Keep this near the short
+// built-up street at the foot of the southern approach, not in the retired SVG.
 const CITY_CX = 0;
 const CITY_CZ = -480;
+
+function positionHash(x, z, salt = 0) {
+  let value = Math.imul(Math.round(x), 374761393);
+  value = Math.imul(value ^ Math.round(z), 668265263);
+  value = Math.imul(value ^ salt, 2246822519);
+  value ^= value >>> 13;
+  return (value >>> 0) / 4294967296;
+}
+
+function buildingRadius(building) {
+  return Math.hypot(building.w, building.d) * 0.5;
+}
+
+function overlapsBuilding(x, z, w, d, buildings, clearance = 2) {
+  const radius = Math.hypot(w, d) * 0.5;
+  return buildings.some((building) => (
+    Math.hypot(x - building.x, z - building.z) < radius + buildingRadius(building) + clearance
+  ));
+}
 
 // Flatten every road into segments once, for cheap distance queries. `road` is
 // carried along so a hit can be named (nearestRoad below) as well as measured.
 const SEGMENTS = [];
+let PLACED_BUILDINGS = [];
+let DEFINED_CITY_BUILDINGS = null;
 roadData.roads.forEach((road, index) => {
   for (let i = 0; i < road.points.length - 1; i++) {
     const [ax, az] = road.points[i];
@@ -89,6 +126,7 @@ roadData.roads.forEach((road, index) => {
     SEGMENTS.push({ ax, az, bx, bz, w: road.width, road, index });
   }
 });
+const ROAD_GRID = createRoadGrid(SEGMENTS);
 
 /** Sky-link anchors keyed by label, e.g. { 'Projects': {x, z} }. */
 export function getLinkAnchors() {
@@ -102,13 +140,18 @@ export function getRoadNetwork() {
   return roadData;
 }
 
+export function getPlacedBuildings() {
+  return PLACED_BUILDINGS;
+}
+
 /**
  * Shortest distance from a world point to any road centreline. Used to scatter
  * scenery (trees, buildings) without dropping it on the tarmac.
  */
 export function distanceToNetwork(x, z) {
   let best = Infinity;
-  for (const s of SEGMENTS) {
+  for (const index of ROAD_GRID.candidates(x, z)) {
+    const s = SEGMENTS[index];
     const dx = s.bx - s.ax;
     const dz = s.bz - s.az;
     const lenSq = dx * dx + dz * dz || 1e-6;
@@ -136,7 +179,10 @@ export function distanceToNetwork(x, z) {
 export function nearestRoad(x, z) {
   let best = null;
   let bestD = Infinity;
-  for (const s of SEGMENTS) {
+  const candidates = ROAD_GRID.candidates(x, z);
+  const indices = candidates.length ? candidates : SEGMENTS.map((_, index) => index);
+  for (const index of indices) {
+    const s = SEGMENTS[index];
     const dx = s.bx - s.ax;
     const dz = s.bz - s.az;
     const lenSq = dx * dx + dz * dz || 1e-6;
@@ -147,6 +193,7 @@ export function nearestRoad(x, z) {
   }
   if (!best) return null;
   return {
+    id: best.road.id,
     ref: best.road.ref ?? `#${best.index}`,
     name: best.road.name,
     class: best.road.class,
@@ -154,6 +201,37 @@ export function nearestRoad(x, z) {
     dist: bestD,
     onRoad: bestD <= 0,
   };
+}
+
+/** Nearest road segment with the signed lateral offset from its centreline. */
+export function nearestRoadCorridor(x, z) {
+  let best = null;
+  let bestCentre = Infinity;
+  const candidates = ROAD_GRID.candidates(x, z);
+  const indices = candidates.length ? candidates : SEGMENTS.map((_, index) => index);
+  for (const index of indices) {
+    const s = SEGMENTS[index];
+    const dx = s.bx - s.ax;
+    const dz = s.bz - s.az;
+    const lenSq = dx * dx + dz * dz || 1e-6;
+    let t = ((x - s.ax) * dx + (z - s.az) * dz) / lenSq;
+    t = Math.max(0, Math.min(1, t));
+    const px = s.ax + t * dx;
+    const pz = s.az + t * dz;
+    const centre = Math.hypot(x - px, z - pz);
+    if (centre < bestCentre) {
+      bestCentre = centre;
+      best = {
+        road: s.road,
+        style: styleFor(s.road),
+        lateral: ((x - px) * -dz + (z - pz) * dx) / Math.sqrt(lenSq),
+        centreDistance: centre,
+        normalX: -dz / Math.sqrt(lenSq),
+        normalZ: dx / Math.sqrt(lenSq),
+      };
+    }
+  }
+  return best;
 }
 
 // Insert intermediate points so long straight segments get enough cross-sections
@@ -248,17 +326,26 @@ function buildRoadRibbon(centreline, width, texture, bumpTexture, heightFn) {
 
 // Per-class road properties. Everything that used to branch on road.width
 // branches on road.class instead — see documentation/tasks/08-road-classes.md.
-const ROAD_STYLE = {
-  arterial: { pavement: false, shoulder: true, lamps: false, frontages: false },
-  street: { pavement: true, shoulder: false, lamps: true, frontages: true },
-  lane: { pavement: false, shoulder: true, lamps: false, frontages: false },
-  ridge: { pavement: false, shoulder: true, lamps: false, frontages: false },
-  quay: { pavement: true, shoulder: false, lamps: true, frontages: true },
+export const ROAD_STYLE = {
+  arterial: { pavement: false, shoulder: true, lamps: false, frontages: false, boundary: 'armco', offset: 5.5, collide: 'hard' },
+  street: { pavement: true, shoulder: false, lamps: true, frontages: true, boundary: 'railing', offset: 4, collide: 'soft' },
+  lane: { pavement: false, shoulder: true, lamps: false, frontages: false, boundary: 'hedge', offset: 4.2, collide: 'soft' },
+  ridge: { pavement: false, shoulder: true, lamps: false, frontages: false, boundary: 'wall', offset: 3.6, collide: 'soft' },
+  quay: { pavement: true, shoulder: false, lamps: true, frontages: true, boundary: 'quayrail', offset: 4.5, collide: 'hard' },
+  country_road: { pavement: false, shoulder: true, laybys: true, lamps: false, frontages: false, boundary: 'hedge', offset: 4.2, collide: 'soft' },
+  town_road: { pavement: true, shoulder: false, lamps: true, frontages: true, boundary: 'railing', offset: 4, collide: 'soft' },
+  town_dual_carriageway: { pavement: true, shoulder: false, lamps: true, frontages: false, boundary: 'armco', offset: 6, collide: 'hard' },
+  town_avenue: { pavement: true, pavementWidth: 3.6, median: true, lampSpacing: 30, shoulder: false, lamps: true, frontages: true, boundary: 'railing', offset: 5, collide: 'soft' },
+  quay_road: { pavement: true, shoulder: false, lamps: true, frontages: true, boundary: 'quayrail', offset: 4.5, collide: 'hard' },
+  bridge_road: { pavement: false, shoulder: false, lamps: true, frontages: false, boundary: 'armco', offset: 5.5, collide: 'hard' },
+  ridge_road: { pavement: false, shoulder: true, lamps: false, frontages: false, boundary: 'wall', offset: 3.6, collide: 'soft' },
+  industrial_road: { pavement: true, shoulder: false, lamps: true, frontages: false, boundary: 'armco', offset: 5, collide: 'hard' },
+  roundabout: { pavement: true, shoulder: false, lamps: true, frontages: false, boundary: 'railing', offset: 7, collide: 'hard' },
 };
 
 // Roads baked before data-class existed have no class — treat as lane.
-function styleFor(road) {
-  return ROAD_STYLE[road.class] || ROAD_STYLE.lane;
+export function styleFor(road) {
+  return ROAD_STYLE[road.type] || ROAD_STYLE[road.class] || ROAD_STYLE.lane;
 }
 
 const PAVEMENT_W = 3.2;   // width of the sidewalk each side
@@ -271,6 +358,12 @@ const pavementMat = new THREE.MeshStandardMaterial({
   polygonOffset: true,
   polygonOffsetFactor: -1,
   polygonOffsetUnits: -1,
+});
+
+const avenueMedianMat = new THREE.MeshStandardMaterial({
+  color: 0x647052,
+  roughness: 1.0,
+  metalness: 0.0,
 });
 
 // ── Flanking ribbon: a strip offset sideways from a centreline (pavements) ───
@@ -319,20 +412,34 @@ function buildFlankRibbon(centreline, offset, width, lift, material, heightFn) {
 
 // Build a raised pavement down each side of a built-up street.
 function addPavements(group, road, heightFn) {
-  const offset = road.width / 2 + PAVEMENT_W / 2;
+  const width = styleFor(road).pavementWidth ?? PAVEMENT_W;
+  const offset = road.width / 2 + width / 2;
   for (const side of [1, -1]) {
-    group.add(buildFlankRibbon(road.points, side * offset, PAVEMENT_W, CURB_H, pavementMat, heightFn));
+    group.add(buildFlankRibbon(road.points, side * offset, width, CURB_H, pavementMat, heightFn));
   }
+}
+
+function addAvenueMedian(group, road, heightFn) {
+  group.add(buildFlankRibbon(road.points, 0, 2.4, CURB_H + 0.04, avenueMedianMat, heightFn));
 }
 
 // Gravel/dirt shoulder for country lanes: a narrow strip just above the grass
 // (below the tarmac) so the road edge grades tarmac → gravel → verge instead of
 // a razor line into grass.
-const SHOULDER_W = 1.2;
+const SHOULDER_W = 2.0;
 const shoulderMat = new THREE.MeshStandardMaterial({
   color: 0x6a5f52,
   roughness: 1.0,
   metalness: 0.0,
+});
+
+const laybyMat = new THREE.MeshStandardMaterial({
+  color: 0x454247,
+  roughness: 0.95,
+  metalness: 0.0,
+  polygonOffset: true,
+  polygonOffsetFactor: -1,
+  polygonOffsetUnits: -1,
 });
 
 function addShoulders(group, road, heightFn) {
@@ -340,6 +447,50 @@ function addShoulders(group, road, heightFn) {
   for (const side of [1, -1]) {
     group.add(buildFlankRibbon(road.points, side * offset, SHOULDER_W, 0.01, shoulderMat, heightFn));
   }
+}
+
+function addLaybys(group, road, heightFn) {
+  walkRoadSides(road, 112, (x, z, nx, nz, along) => {
+    if (along < 28 || along > roadLength(road) - 28) return;
+    const seed = Math.sin(x * 12.9898 + z * 78.233) * 43758.5453;
+    const selectedSide = seed - Math.floor(seed) < 0.5 ? 1 : -1;
+    if (riverDistance(x, z) < riverHalfWidth(x) + 12 || onCrossingCorridor(x, z)) return;
+    const tangent = [nz, -nx];
+    const length = 18;
+    const start = [x - tangent[0] * length / 2, z - tangent[1] * length / 2];
+    const end = [x + tangent[0] * length / 2, z + tangent[1] * length / 2];
+    const offset = selectedSide * (road.width / 2 + 1.45);
+    group.add(buildFlankRibbon([start, end], offset, 2.8, 0.015, laybyMat, heightFn));
+  });
+}
+
+function roadLength(road) {
+  let length = 0;
+  for (let i = 1; i < road.points.length; i++) {
+    length += Math.hypot(road.points[i][0] - road.points[i - 1][0], road.points[i][1] - road.points[i - 1][1]);
+  }
+  return length;
+}
+
+const islandMat = new THREE.MeshStandardMaterial({ color: 0x71805a, roughness: 1.0 });
+const curbMat = new THREE.MeshStandardMaterial({ color: 0xa7a49a, roughness: 0.9 });
+
+function addRoundaboutIsland(group, road, heightFn) {
+  const points = road.points.slice(0, -1);
+  const centre = points.reduce((sum, point) => [sum[0] + point[0], sum[1] + point[1]], [0, 0]);
+  centre[0] /= points.length;
+  centre[1] /= points.length;
+  const radius = Math.max(...points.map(([x, z]) => Math.hypot(x - centre[0], z - centre[1]))) - road.width / 2 - 1.5;
+  const base = heightFn(centre[0], centre[1]) + ROAD_LIFT;
+  const island = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, 0.28, 32), islandMat);
+  island.position.set(centre[0], base + 0.14, centre[1]);
+  island.receiveShadow = true;
+  group.add(island);
+  const curb = new THREE.Mesh(new THREE.TorusGeometry(radius + 0.15, 0.18, 6, 32), curbMat);
+  curb.rotation.x = Math.PI / 2;
+  curb.position.set(centre[0], base + 0.32, centre[1]);
+  curb.receiveShadow = true;
+  group.add(curb);
 }
 
 // ── Street lights (pole + arm + emissive bulb), instanced ────────────────────
@@ -423,18 +574,27 @@ function walkRoadSides(road, spacing, cb) {
 // Building/tower sizes vary only a few metres, so the resulting texel-density
 // stretch is mild; accept it (per the task's "Option 1") rather than bucketing
 // by size band or patching in per-instance UV offsets.
-function collectBuildingsAlong(road, heightFn, out) {
+function collectBuildingsAlong(road, roadIndex, heightFn, out) {
   // Set buildings back beyond the pavement, with a little frontage gap.
-  const edge = road.width / 2 + PAVEMENT_W + 2;
-  walkRoadSides(road, 13, (x, z, nx, nz, along) => {
+  const style = styleFor(road);
+  const pavementWidth = style.pavementWidth ?? PAVEMENT_W;
+  const edge = road.width / 2 + pavementWidth + 2;
+  walkRoadSides(road, style.frontageSpacing ?? 6, (x, z, nx, nz, along) => {
     for (const side of [1, -1]) {
-      // Jitter offset a little so the frontages aren't a perfect wall.
-      const off = edge + ((along * 0.7 + side) % 6);
+      const seed = positionHash(x, z, roadIndex * 17 + side * 31);
+      // Leave occasional breaks for entrances, trees, and small civic gaps.
+      if (seed < 0.04) continue;
+
+      // Position-derived variation avoids a visible frontage period when the
+      // road source is edited or a segment is split.
+      const off = edge + 1 + positionHash(x, z, roadIndex * 23 + side * 47) * 4;
       const bx = x + nx * side * off;
       const bz = z + nz * side * off;
 
       // Don't drop a building on top of another road (e.g. near crossings)...
-      if (distanceToNetwork(bx, bz) < 2.5) continue;
+      const width = 6 + Math.floor(positionHash(bx, bz, 3) * 3) * 2;
+      const depth = 7 + Math.floor(positionHash(bx, bz, 5) * 3) * 2.5;
+      if (distanceToNetwork(bx, bz) < Math.max(3.5, Math.max(width, depth) * 0.5 + 2)) continue;
       // ...nor out over the river or on the bridge (no more houses on the deck!).
       if (riverDistance(bx, bz) < riverHalfWidth(bx) + 10) continue;
       // Task 12: RIVER_HALF_WIDTH grew from 42 to 60, so this +10 margin alone
@@ -450,61 +610,134 @@ function collectBuildingsAlong(road, heightFn, out) {
       if (onCrossingCorridor(bx, bz)) continue;
 
       const distFromCentre = Math.hypot(bx - CITY_CX, bz - CITY_CZ) / 300;
-      const h = 3 + (1 - Math.min(distFromCentre, 1) * 0.6) * (7 + ((along * 13) % 11));
-      const w = 3 + ((along * 5) % 4);
-      const d = 3 + ((along * 3) % 4);
+      const edgeBand = distFromCentre < 0.55 ? 1.7 : distFromCentre < 1 ? 1.1 : 0.7;
+      const h = 10 + edgeBand * (2 + positionHash(bx, bz, 7) * 6);
+      // Row modules are intentionally allowed to meet at their party walls;
+      // the broad circular test is otherwise too conservative for terraces.
+      if (overlapsBuilding(bx, bz, width, depth, out, -5)) continue;
 
-      const useTex = ((along * 7) | 0) % 3 !== 0;
+      const useTex = positionHash(bx, bz, 11) > 0.2;
+      const profileRoll = positionHash(bx, bz, 13);
       out.push({
-        x: bx, y: heightFn(bx, bz) + h / 2 - 0.25, z: bz, w, h, d,
+        x: bx, y: heightFn(bx, bz) + h / 2 - 0.25, z: bz, w: width, h, d: depth,
         // Face the building toward the road.
         yaw: Math.atan2(-nx * side, -nz * side),
-        texIndex: useTex ? ((along | 0) % 6) : -1,
-        colorHex: useTex ? 0x8899aa : buildingColors[(along | 0) % buildingColors.length],
+        texIndex: useTex ? Math.floor(positionHash(bx, bz, 17) * 6) : -1,
+        colorHex: useTex ? 0x8899aa : buildingColors[Math.floor(positionHash(bx, bz, 19) * buildingColors.length)],
+        profile: h < 25 && profileRoll > 0.78 ? 'plant' : 'flat',
+        type: style === ROAD_STYLE.quay || style === ROAD_STYLE.quay_road || road.class === 'quay' ? 'retail' : 'terrace',
         tower: false,
       });
     }
   });
 }
 
-// ── Downtown skyline ─────────────────────────────────────────────────────────
-// A cluster of proper towers around the city centre so the skyline reads as a
-// real silhouette from the start ridge ~900m away (they sit deep in the sunset
-// haze, which is exactly the effect). Collected into the same building batch
-// (see collectBuildingsAlong's comment above) rather than its own draw calls.
-function collectSkyline(out, texCount) {
-  const TOWERS = 26;
-  let placed = 0;
-  let guard = 0;
-  while (placed < TOWERS && guard < 400) {
-    guard++;
-    const ang = Math.random() * Math.PI * 2;
-    const r = Math.sqrt(Math.random()) * 150;
-    const x = CITY_CX + Math.cos(ang) * r;
-    const z = CITY_CZ + Math.sin(ang) * r * 0.8; // squash the cluster a little
-    if (distanceToNetwork(x, z) < 4) continue;
-    if (riverDistance(x, z) < riverHalfWidth(x) + 12) continue;
-    if (quayWeight(x, z) > 0.05) continue; // keep the skyline off the quay terrace too
-    if (onCrossingCorridor(x, z)) continue; // ...and off the viaducts (task 13)
+// Fill the interiors between built-up roads with aligned Georgian blocks.
+// These are deliberately broad footprints with only narrow seams between them;
+// at distance they read as continuous city fabric rather than isolated boxes.
+function collectCityBlocks(out) {
+  const urbanRoads = roadData.roads.filter((road) => styleFor(road).frontages);
+  const points = urbanRoads.flatMap((road) => road.points);
+  const bounds = points.reduce((result, [x, z]) => ({
+    minX: Math.min(result.minX, x),
+    minZ: Math.min(result.minZ, z),
+    maxX: Math.max(result.maxX, x),
+    maxZ: Math.max(result.maxZ, z),
+  }), { minX: Infinity, minZ: Infinity, maxX: -Infinity, maxZ: -Infinity });
+  let added = 0;
+  for (let z = bounds.minZ - 18; z <= bounds.maxZ + 18 && added < 460; z += 26) {
+    const row = Math.round((z - bounds.minZ) / 26);
+    for (let x = bounds.minX - 18 + (row % 2) * 13; x <= bounds.maxX + 18 && added < 460; x += 26) {
+      const road = nearestRoadCorridor(x, z);
+      if (!road || road.centreDistance < 16 || road.centreDistance > 115) continue;
+      if (!urbanRoads.includes(road.road)) continue;
+      if (riverDistance(x, z) < riverHalfWidth(x) + 14) continue;
+      if (quayWeight(x, z) > 0.05 || onCrossingCorridor(x, z)) continue;
 
-    // Tallest at the core, tapering outward — classic downtown massing.
-    const core = 1 - Math.min(r / 220, 1);
-    const h = 22 + Math.random() * 28 + core * 45;
-    const w = 14 + Math.random() * 16;
-    const d = 12 + Math.random() * 14;
+      const width = 20 + Math.floor(positionHash(x, z, 61) * 3) * 4;
+      const depth = 15 + Math.floor(positionHash(x, z, 67) * 3) * 3;
+      if (distanceToNetwork(x, z) < Math.max(width, depth) * 0.5 + 3) continue;
+      // Broad blocks should form continuous fronts rather than isolated lots.
+      if (overlapsBuilding(x, z, width, depth, out, -7)) continue;
+
+      const towerRoll = positionHash(x, z, 71);
+      const isTower = towerRoll > 0.78 && Math.hypot(x - CITY_CX, z - CITY_CZ) < 700;
+      const h = isTower ? 42 + positionHash(x, z, 73) * 28 : 13 + positionHash(x, z, 73) * 7;
+      const profile = isTower ? (towerRoll > 0.96 ? 'mast' : 'stepped') : 'flat';
+      const crownHeight = isTower ? (profile === 'mast' ? 12 : 4) : 0;
+      const yaw = Math.atan2(-road.normalX, -road.normalZ);
+      const useTex = positionHash(x, z, 79) > 0.12;
+      out.push({
+        x,
+        y: groundHeight(x, z) + h / 2 - 0.25,
+        z,
+        w: width,
+        h,
+        d: depth,
+        yaw,
+        texIndex: useTex ? Math.floor(positionHash(x, z, 83) * 6) : -1,
+        colorHex: useTex ? 0x8899aa : buildingColors[Math.floor(positionHash(x, z, 89) * buildingColors.length)],
+        profile,
+        crownHeight,
+        type: isTower ? 'office' : 'terrace',
+        tower: isTower,
+      });
+      added++;
+    }
+  }
+}
+
+// ── Downtown skyline ─────────────────────────────────────────────────────────
+// Fixed skyline roles make the distant silhouette stable and inspectable. The
+// small search around each preferred point absorbs road edits without putting a
+// tower on a newly moved street.
+function collectSkyline(out, texCount) {
+  const layout = [
+    { x: 48, z: -600, w: 24, d: 20, h: 112, profile: 'stepped' },
+    { x: -92, z: -575, w: 20, d: 18, h: 76, profile: 'hipped' },
+    { x: 126, z: -570, w: 22, d: 18, h: 70, profile: 'mast' },
+    { x: -18, z: -660, w: 18, d: 16, h: 56, profile: 'stepped' },
+    { x: 152, z: -470, w: 18, d: 16, h: 48, profile: 'spire' },
+    { x: -142, z: -455, w: 16, d: 14, h: 42, profile: 'flat' },
+    { x: 226, z: -530, w: 19, d: 17, h: 64, profile: 'stepped' },
+    { x: -208, z: -520, w: 18, d: 16, h: 58, profile: 'mast' },
+    { x: 276, z: -405, w: 17, d: 15, h: 52, profile: 'hipped' },
+    { x: -252, z: -395, w: 16, d: 15, h: 46, profile: 'flat' },
+  ];
+
+  for (const [index, role] of layout.entries()) {
+    let placed = null;
+    for (let ring = 0; ring < 8 && !placed; ring++) {
+      for (let sample = 0; sample < 8; sample++) {
+        const angle = (sample / 8) * Math.PI * 2 + index * 0.37;
+        const distance = ring * 10 + positionHash(role.x, role.z, index * 29) * 5;
+        const x = role.x + Math.cos(angle) * distance;
+        const z = role.z + Math.sin(angle) * distance;
+        if (distanceToNetwork(x, z) < Math.max(5, Math.max(role.w, role.d) * 0.5 + 3)) continue;
+        if (riverDistance(x, z) < riverHalfWidth(x) + 12) continue;
+        if (quayWeight(x, z) > 0.05 || onCrossingCorridor(x, z)) continue;
+        if (overlapsBuilding(x, z, role.w, role.d, out, 6)) continue;
+        placed = { x, z };
+        break;
+      }
+    }
+    if (!placed) continue;
 
     out.push({
-      // Skyline towers are never on a deck — onCrossingCorridor() above
-      // already excludes the whole corridor — so this is groundHeight in
-      // spirit even though outside a corridor it's numerically identical to
-      // terrainHeight.
-      x, y: groundHeight(x, z) + h / 2 - 0.5, z, w, h, d,
-      yaw: Math.random() * Math.PI,
-      texIndex: placed % texCount,
+      x: placed.x,
+      y: groundHeight(placed.x, placed.z) + role.h / 2 - 0.5,
+      z: placed.z,
+      w: role.w,
+      h: role.h,
+      d: role.d,
+      yaw: positionHash(placed.x, placed.z, 41) * Math.PI,
+      texIndex: index % texCount,
       colorHex: 0x7a8698,
+      profile: role.profile,
+      crownHeight: role.profile === 'spire' ? 18 : role.profile === 'mast' ? 14 : role.profile === 'hipped' ? 8 : role.profile === 'stepped' ? 4 : 0,
+      type: index === 4 ? 'civic' : 'glass',
       tower: true,
     });
-    placed++;
   }
 }
 
@@ -514,44 +747,162 @@ function collectSkyline(out, texCount) {
 // material/shader instead of recompiling per cell.
 function buildBuildingLayer(group, grid, texes) {
   const unitBox = new THREE.BoxGeometry(1, 1, 1);
+  const crownGeometries = {
+    stepped: unitBox,
+    plant: unitBox,
+    hipped: new THREE.ConeGeometry(1, 1, 4),
+    spire: new THREE.ConeGeometry(1, 1, 8),
+    mast: new THREE.CylinderGeometry(0.7, 0.45, 1, 6),
+  };
   const matCache = new Map();
   // Keyed by texIndex alone (not tower-ness too, as an earlier pass had it):
   // roughness 0.55 vs 0.6 between a tower and a building is not a visible
   // difference, and halving the material count roughly halves how many
   // per-cell InstancedMeshes the buildings/towers in a town cell need.
-  function matFor(texIndex) {
-    let mat = matCache.get(texIndex);
+  const envMap = createSkyEnvMap();
+  const glassTextures = texes.map((_, index) => createGlassFacadeTexture(index));
+  const glassRoughnessTextures = texes.map((_, index) => createGlassRoughnessTexture(index));
+  const litTextures = texes.map((_, index) => createLitWindowTexture(index));
+  const interiorMaterial = createInteriorMaterial(createRoomAtlasTexture(), envMap);
+  function matFor(texIndex, type) {
+    const materialKind = type === 'glass' ? 'glass' : type === 'office' || type === 'civic' || type === 'retail' ? 'lit' : 'plain';
+    const key = `${materialKind}:${texIndex}`;
+    let mat = matCache.get(key);
     if (!mat) {
       mat = new THREE.MeshStandardMaterial({
         color: 0xffffff, // per-instance colour carries the tone
-        map: texIndex >= 0 ? texes[texIndex] : null,
-        roughness: 0.55,
-        metalness: 0.3,
+        map: materialKind === 'glass' ? glassTextures[texIndex] : texIndex >= 0 ? texes[texIndex] : null,
+        roughness: materialKind === 'glass' ? 0.28 : materialKind === 'lit' ? 0.62 : 0.82,
+        roughnessMap: materialKind === 'glass' ? glassRoughnessTextures[texIndex] : null,
+        metalness: materialKind === 'glass' ? 0.52 : 0.25,
+        envMap: materialKind === 'glass' ? envMap : null,
+        envMapIntensity: materialKind === 'glass' ? 0.28 : 0,
+        emissive: materialKind === 'lit' ? 0xffffff : 0x000000,
+        emissiveMap: materialKind === 'lit' && texIndex >= 0 ? litTextures[texIndex] : null,
+        emissiveIntensity: materialKind === 'lit' ? 0.72 : 0,
       });
-      matCache.set(texIndex, mat);
+      if (materialKind === 'glass') {
+        mat.onBeforeCompile = (shader) => {
+          shader.uniforms.uSunDir = { value: SUN_POSITION.clone().normalize() };
+          shader.uniforms.uFlashColor = { value: new THREE.Color(0xffd9a0) };
+          const common = '#include <common>';
+          const dithering = '#include <dithering_fragment>';
+          console.assert(shader.fragmentShader.includes(common) && shader.fragmentShader.includes(dithering), 'Glass shader chunks changed');
+          shader.fragmentShader = shader.fragmentShader
+            .replace(common, `${common}\n uniform vec3 uSunDir; uniform vec3 uFlashColor;`)
+            .replace(dithering, `float facing = max(dot(normalize(normal), uSunDir), 0.0); gl_FragColor.rgb += uFlashColor * pow(facing, 22.0) * 0.28;\n${dithering}`);
+        };
+      }
+      matCache.set(key, mat);
     }
     return mat;
   }
 
   grid.build(group, (items) => {
-    const byTex = new Map();
+    const byPart = new Map();
     for (const b of items) {
-      if (!byTex.has(b.texIndex)) byTex.set(b.texIndex, []);
-      byTex.get(b.texIndex).push(b);
+      const baseKey = `${b.texIndex}:${b.type}:base`;
+      if (!byPart.has(baseKey)) byPart.set(baseKey, { texIndex: b.texIndex, kind: 'base', list: [] });
+      byPart.get(baseKey).list.push(b);
+      if (crownGeometries[b.profile] && b.crownHeight > 0) {
+        const crownKey = `${b.texIndex}:${b.type}:${b.profile}`;
+        if (!byPart.has(crownKey)) byPart.set(crownKey, { texIndex: b.texIndex, kind: b.profile, list: [] });
+        byPart.get(crownKey).list.push(b);
+      }
     }
     const cellGroup = new THREE.Group();
-    for (const [texIndex, list] of byTex) {
-      const mesh = new THREE.InstancedMesh(unitBox, matFor(texIndex), list.length);
+    for (const part of byPart.values()) {
+      const mesh = new THREE.InstancedMesh(crownGeometries[part.kind] || unitBox, matFor(part.texIndex, part.list[0].type), part.list.length);
       mesh.castShadow = true;
       mesh.receiveShadow = true;
-      list.forEach((b, i) => {
-        composeAt(mesh, i, b.x, b.y, b.z, b.yaw, b.w, b.h, b.d);
+      part.list.forEach((b, i) => {
+        if (part.kind === 'base') {
+          composeAt(mesh, i, b.x, b.y, b.z, b.yaw, b.w, b.h, b.d);
+        } else if (part.kind === 'stepped' || part.kind === 'plant') {
+          composeAt(mesh, i, b.x, b.y + b.h / 2 + b.crownHeight / 2, b.z, b.yaw, b.w * 0.72, b.crownHeight, b.d * 0.72);
+        } else if (part.kind === 'mast') {
+          composeAt(mesh, i, b.x, b.y + b.h / 2 + b.crownHeight / 2, b.z, 0, b.w * 0.08, b.crownHeight, b.w * 0.08);
+        } else {
+          composeAt(mesh, i, b.x, b.y + b.h / 2 + b.crownHeight / 2, b.z, b.yaw, b.w * 0.55, b.crownHeight, b.d * 0.55);
+        }
         mesh.setColorAt(i, _color.setHex(b.colorHex));
       });
       mesh.instanceColor.needsUpdate = true;
       cellGroup.add(mesh);
     }
+    const shopfronts = items.filter((building) => building.type === 'retail');
+    if (shopfronts.length) {
+      const shopMesh = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), interiorMaterial, shopfronts.length);
+      const cells = new Float32Array(shopfronts.length * 2);
+      shopfronts.forEach((building, index) => {
+        const frontX = Math.sin(building.yaw);
+        const frontZ = Math.cos(building.yaw);
+        const baseY = building.y - building.h / 2;
+        composeAt(shopMesh, index, building.x + frontX * (building.d / 2 + 0.04), baseY + 2.25, building.z + frontZ * (building.d / 2 + 0.04), building.yaw, building.w * 0.8, 4.5, 1);
+        const cell = Math.floor(positionHash(building.x, building.z, 101) * 6);
+        cells[index * 2] = cell % 3;
+        cells[index * 2 + 1] = Math.floor(cell / 3);
+      });
+      shopMesh.geometry.setAttribute('roomCell', new THREE.InstancedBufferAttribute(cells, 2));
+      shopMesh.castShadow = false;
+      shopMesh.receiveShadow = true;
+      cellGroup.add(shopMesh);
+    }
     return cellGroup;
+  });
+}
+
+function createInteriorMaterial(atlas, envMap) {
+  return new THREE.ShaderMaterial({
+    uniforms: { roomAtlas: { value: atlas }, envMap: { value: envMap } },
+    vertexShader: /* glsl */`
+      attribute vec2 roomCell;
+      varying vec2 vUv;
+      varying vec2 vRoomCell;
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNormal;
+      varying vec3 vWorldTangent;
+      void main() {
+        vUv = uv;
+        vRoomCell = roomCell;
+        mat4 instanceWorld = modelMatrix * instanceMatrix;
+        vec4 world = instanceWorld * vec4(position, 1.0);
+        vWorldPos = world.xyz;
+        vWorldNormal = normalize(mat3(instanceWorld) * vec3(0.0, 0.0, 1.0));
+        vWorldTangent = normalize(mat3(instanceWorld) * vec3(1.0, 0.0, 0.0));
+        gl_Position = projectionMatrix * viewMatrix * world;
+      }
+    `,
+    fragmentShader: /* glsl */`
+      uniform sampler2D roomAtlas;
+      uniform samplerCube envMap;
+      varying vec2 vUv;
+      varying vec2 vRoomCell;
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNormal;
+      varying vec3 vWorldTangent;
+      void main() {
+        vec3 normal = normalize(vWorldNormal);
+        vec3 viewDir = normalize(cameraPosition - vWorldPos);
+        vec3 bitangent = normalize(cross(normal, vWorldTangent));
+        vec3 dir = normalize(vec3(dot(viewDir, vWorldTangent), dot(viewDir, bitangent), dot(viewDir, normal)));
+        dir.z = max(dir.z, 0.08);
+        float depth = 0.8;
+        float tBack = depth / dir.z;
+        float tx = (dir.x > 0.0 ? (1.0 - vUv.x) : -vUv.x) / (abs(dir.x) > 0.001 ? dir.x : 0.001);
+        float ty = (dir.y > 0.0 ? (1.0 - vUv.y) : -vUv.y) / (abs(dir.y) > 0.001 ? dir.y : 0.001);
+        float t = min(tBack, min(abs(tx), abs(ty)));
+        vec3 hit = vec3(vUv, 0.0) + dir * t;
+        vec2 faceUv = t == tBack ? hit.xy : t == abs(tx) ? vec2(hit.z / depth, hit.y) : vec2(hit.x, hit.z / depth);
+        faceUv = clamp(faceUv, 0.02, 0.98);
+        vec2 atlasUv = (vRoomCell + faceUv) / vec2(3.0, 2.0);
+        vec3 interior = texture2D(roomAtlas, atlasUv).rgb * 1.6;
+        vec3 reflected = textureCube(envMap, reflect(-viewDir, normal)).rgb;
+        float fresnel = pow(1.0 - max(dot(viewDir, normal), 0.0), 4.0);
+        gl_FragColor = vec4(mix(interior, reflected, 0.04 + fresnel * 0.12), 1.0);
+      }
+    `,
+    side: THREE.DoubleSide,
   });
 }
 
@@ -588,7 +939,10 @@ export function buildRoads(scene) {
     // Built-up streets get a raised pavement; country lanes get a gravel shoulder.
     const style = styleFor(road);
     if (style.pavement) addPavements(group, road, heightFn);
+    if (style.median) addAvenueMedian(group, road, heightFn);
     if (style.shoulder) addShoulders(group, road, heightFn);
+    if (style.laybys) addLaybys(group, road, heightFn);
+    if (road.type === 'roundabout') addRoundaboutIsland(group, road, heightFn);
   });
 
   // Street lights are a CITY thing — only the built-up streets get lamps, never
@@ -602,10 +956,11 @@ export function buildRoads(scene) {
   for (const road of roadData.roads) {
     if (!styleFor(road).lamps) continue; // no lamps on country lanes
     const heightFn = heightFnFor(road); // lamp foot rides the same layer as its road
-    walkRoadSides(road, 38, (x, z, nx, nz) => {
+    walkRoadSides(road, styleFor(road).lampSpacing ?? 38, (x, z, nx, nz) => {
       const side = lightToggle % 2 === 0 ? 1 : -1;
       // Sit the pole out on the pavement.
-      const off = road.width / 2 + PAVEMENT_W + 0.6;
+      const pavementWidth = styleFor(road).pavementWidth ?? PAVEMENT_W;
+      const off = road.width / 2 + pavementWidth + 0.6;
       const px = x + nx * side * off;
       const pz = z + nz * side * off;
       // No lamp posts out over the river or on the bridge deck. Re-checked for
@@ -641,12 +996,20 @@ export function buildRoads(scene) {
   // Roadside buildings + skyline towers, batched (see collectBuildingsAlong's
   // comment) and bucketed spatially so only nearby town cells are drawn.
   const texes = [];
-  for (let i = 0; i < 6; i++) texes.push(createBuildingTexture(i < 3));
-  const buildingItems = [];
-  for (const road of roadData.roads) {
-    if (styleFor(road).frontages) collectBuildingsAlong(road, heightFnFor(road), buildingItems);
+  for (let i = 0; i < 6; i++) texes.push(createBuildingTexture(i < 3, i));
+  // Define the city layout once. Rendering can rebuild its bucket meshes or
+  // mount the road group again without regenerating or changing a building.
+  if (!DEFINED_CITY_BUILDINGS) {
+    const definedBuildings = [];
+    for (const [roadIndex, road] of roadData.roads.entries()) {
+      if (styleFor(road).frontages) collectBuildingsAlong(road, roadIndex, heightFnFor(road), definedBuildings);
+    }
+    collectCityBlocks(definedBuildings);
+    collectSkyline(definedBuildings, texes.length);
+    DEFINED_CITY_BUILDINGS = Object.freeze(definedBuildings.map((building) => Object.freeze(building)));
   }
-  collectSkyline(buildingItems, texes.length);
+  const buildingItems = DEFINED_CITY_BUILDINGS.slice();
+  PLACED_BUILDINGS = buildingItems;
   const buildingGrid = createBucketGrid();
   for (const b of buildingItems) buildingGrid.add(b.x, b.z, b);
   buildBuildingLayer(group, buildingGrid, texes);

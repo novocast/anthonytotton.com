@@ -69,10 +69,11 @@ const CAMS = {
   'gorge-side':   [500, 10, B0.z + 260, 0, -14, B0.z + 40, 'gorge cross-section looking west'],
   'scarp-side':   [1500, 260, 420, 200, 90, 460, 'the whole escarpment face from the east'],
   'start-look':   [START_X + 6, 0, START_Z + 12, 0, 0, -480, 'from the spawn toward the city'],
-  'town-air':     [0, 320, -180, 0, 0, -520, 'town from the air'],
+  'town-air':      [0, 320, -180, 0, 0, -520, 'town from the air'],
+  'parcel-preview': [0, 2200, 0, 0, 0, 0, 'top-down field parcel land-use view'],
 };
 
-export function installDebugTeleport({ car, camera }) {
+export function installDebugTeleport({ car, camera, environment }) {
   // Free-camera state. When active, animate() hands the camera over to us.
   const free = { active: false, pos: new THREE.Vector3(), target: new THREE.Vector3(), followCar: false };
 
@@ -163,6 +164,12 @@ export function installDebugTeleport({ car, camera }) {
   };
 
   tp.chase = () => { free.active = false; console.log('[tp] camera returned to the chase rig'); };
+
+  tp.parcels = () => {
+    const visible = environment.toggleParcelPreview();
+    console.log(`[tp] parcel preview ${visible ? 'on' : 'off'}; use tp.cam('parcel-preview') to frame it`);
+    return visible;
+  };
 
   /** Where does world (x,y,z) land on screen? NDC: x,y in [-1,1], 0,0 = centre. */
   tp.ndc = (x, y, z) => {

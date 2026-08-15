@@ -4,6 +4,7 @@ export default defineConfig({
   root: '.',
   base: './',
   build: {
+    target: 'esnext',
     outDir: 'dist',
     assetsInlineLimit: 100000000,
     rollupOptions: {

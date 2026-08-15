@@ -137,10 +137,10 @@ function buildRiver(group) {
   // bridge). The old teal base is gone.
   const mat = new THREE.MeshStandardMaterial({
     color: 0x34313c,
-    roughness: 0.3,
-    metalness: 0.4,
+    roughness: 0.62,
+    metalness: 0.08,
     envMap,
-    envMapIntensity: 0.8,
+    envMapIntensity: 0.22,
     normalMap,
     normalScale: new THREE.Vector2(1.3, 1.3),
     transparent: true,
@@ -182,7 +182,7 @@ function buildSunGlitter(group) {
     transparent: true,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
-    opacity: 0.75,
+    opacity: 0.3,
     fog: false,
   }));
   mesh.rotation.y = Math.atan2(-ux, -uz);          // swing length onto the azimuth

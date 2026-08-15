@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { terrainHeight } from './terrain.js';
+import { getGroundHeight } from './terrain-surface.js';
 
 const MAX_MARKS = 512;
 const MAX_SMOKE = 28;
@@ -80,6 +80,9 @@ export function createTireEffects(scene) {
   const wheelPos = new THREE.Vector3();
 
   return {
+    scrape(pos) {
+      for (let i = 0; i < 5; i++) spawnSmoke(pos, 0);
+    },
     update(dt, car) {
       const speed = car.userData.speed ?? 0;
       const skidding = !!car.userData.skidding;
@@ -93,7 +96,7 @@ export function createTireEffects(scene) {
           markStack = (markStack + 1) % 20;
           for (const w of wheels) {
             w.getWorldPosition(wheelPos);
-            const y = terrainHeight(wheelPos.x, wheelPos.z) + 0.02 + markStack * 0.0004;
+            const y = getGroundHeight(wheelPos.x, wheelPos.z) + 0.02 + markStack * 0.0004;
             dummy.position.set(wheelPos.x, y, wheelPos.z);
             dummy.rotation.set(0, car.userData.heading ?? 0, 0);
             dummy.updateMatrix();
@@ -107,7 +110,7 @@ export function createTireEffects(scene) {
         for (const i of [1, 3]) {
           if (wheels[i] && Math.random() < dt * 30) {
             wheels[i].getWorldPosition(wheelPos);
-            wheelPos.y = terrainHeight(wheelPos.x, wheelPos.z) + 0.15;
+            wheelPos.y = getGroundHeight(wheelPos.x, wheelPos.z) + 0.15;
             spawnSmoke(wheelPos, speed);
           }
         }

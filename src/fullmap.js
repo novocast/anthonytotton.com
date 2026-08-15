@@ -248,7 +248,7 @@ export function createFullMap() {
     const road = net.roads[i];
     for (const [x, z] of labelPointsFor(road.points)) {
       const t = el('text', { x, y: z, fill: colorOf(road.class) });
-      t.textContent = road.ref ? `${i}·${road.ref}` : `${i}`;
+      t.textContent = road.ref ? `${road.id ?? i}·${road.ref}` : `${road.id ?? i}`;
       refG.appendChild(t);
     }
   }

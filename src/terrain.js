@@ -13,6 +13,12 @@ import * as THREE from 'three';
 export * from './heightfield.js';
 
 import { normalArray, terrainHeight } from './heightfield.js';
+import { getGroundHeight, getTerrainHeight, getTerrainNormal } from './terrain-surface.js';
+
+// Browser callers use the cache-backed natural surface after startup. The
+// analytic export remains the fallback used by the Node bake and validators.
+export { getTerrainHeight, getGroundHeight, getTerrainNormal };
+export { getGroundHeight as groundHeight };
 
 /**
  * Upward surface normal from a height function's analytic gradient (central

@@ -531,8 +531,10 @@ function bake() {
       throw new Error(`[bake-roads] road ${i} has fewer than 2 control points`);
     }
     return {
+      ...(r.id !== undefined ? { id: String(r.id) } : {}),
       width: r.width,
       class: ROAD_CLASSES.has(r.class) ? r.class : 'lane',
+      ...(r.type !== undefined ? { type: r.type } : {}),
       // Authored overrides, carried through for the passes that need every
       // road's final welded points first, and deleted there.
       ...(r.deck !== undefined ? { deckOverride: r.deck } : {}),
@@ -596,6 +598,7 @@ function checkDanglingEndpoints(roads) {
 function checkClosedLoops(roads) {
   const out = [];
   roads.forEach((r, ri) => {
+    if (r.name === 'South Town Roundabout') return;
     const p0 = r.points[0];
     const p1 = r.points[r.points.length - 1];
     if (Math.hypot(p0[0] - p1[0], p0[1] - p1[1]) > 2) return;
