@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
@@ -19,6 +20,7 @@ import { createHud } from './hud.js';
 import { createFullMap } from './fullmap.js';
 import { createTireEffects } from './effects.js';
 import { createRoadCorridors } from './boundaries.js';
+import { setCloudShadowTexture, updateCloudShadows } from './cloudshadow.js';
 import {
   GROUND_BASE,
   bridgeSurfaceHeight,
@@ -94,7 +96,10 @@ const scene = new THREE.Scene();
 // same colour as the sky behind it.
 scene.fog = new THREE.FogExp2(HORIZON_FOG_COLOR, 0.00055);
 
-const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 4000);
+// near raised from 0.1: nothing is ever within ~2m of the camera (CAM_DISTANCE_MIN
+// is 3), and 0.1/4000 is a 40,000:1 depth range that starves the GTAO pass of depth
+// precision. 0.5/4000 is 8,000:1 and behaves far better.
+const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.5, 4000);
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setSize(window.innerWidth, window.innerHeight);
@@ -108,6 +113,75 @@ document.body.appendChild(renderer.domElement);
 // --- Post-processing: bloom for the sun/tail lights, subtle vignette ---
 const composer = new EffectComposer(renderer);
 composer.addPass(new RenderPass(scene, camera));
+
+// Ground-truth ambient occlusion.
+//
+// The sun's shadow map is 17.6cm per texel (360m frustum / 2048), so the car
+// occupies ~26x10 texels and cannot resolve a tyre contact patch or a wheel arch.
+// AO supplies that short-range darkening independently of shadow resolution, and
+// does the same for kerbs, building bases, hedgerow feet and the gorge walls.
+//
+// Placed BEFORE bloom so bright creases are darkened before bloom reads them.
+const gtaoPass = new GTAOPass(scene, camera, window.innerWidth, window.innerHeight);
+gtaoPass.output = GTAOPass.OUTPUT.Default;
+// World-space AO: screenSpaceRadius false + radius in metres means a wheel arch
+// occludes the same amount whether the camera is 3m or 30m away. radius tuned
+// against the car first (see task 27) — 0.30m grounds the tyre contact ring and
+// wheel arches without the broader world turning muddy.
+gtaoPass.updateGtaoMaterial({
+  radius: 0.30,
+  distanceExponent: 1.0,
+  thickness: 1.0,
+  scale: 1.0,
+  samples: 16,
+  distanceFallOff: 1.0,
+  screenSpaceRadius: false,
+});
+// Poisson-denoise pass over the AO buffer; normalPhi/depthPhi keep the blur from
+// bleeding across edges. normalPhi kept low-ish so alpha-tested foliage (near-random
+// normals) denoises smoothly instead of reading as noise.
+gtaoPass.updatePdMaterial({
+  lumaPhi: 10,
+  depthPhi: 2,
+  normalPhi: 3,
+  radius: 4,
+  radiusExponent: 1,
+  rings: 2,
+  samples: 16,
+});
+gtaoPass.blendIntensity = 0.85;
+composer.addPass(gtaoPass);
+
+// Sprites (sun, birds, tyre smoke) and the skid-mark decal all sit on layer 1
+// (set at creation — see skybox.js/birds.js/effects.js). GTAOPass's own depth/
+// normal prepass ignores material alpha entirely and overrideVisibility() only
+// hides Points/Lines, not Sprites/Meshes — so each one showed up as a solid
+// opaque box in the AO buffer, darkening whatever was behind it. The camera
+// keeps layer 1 enabled for every normal render (RenderPass, shadows) and only
+// drops it for the moment GTAOPass renders its own depth/normal/AO buffers.
+const AO_EXCLUDE_LAYER = 1;
+camera.layers.enable(AO_EXCLUDE_LAYER);
+const gtaoRenderUnpatched = gtaoPass.render.bind(gtaoPass);
+gtaoPass.render = (renderer, writeBuffer, readBuffer, deltaTime, maskActive) => {
+  camera.layers.disable(AO_EXCLUDE_LAYER);
+  gtaoRenderUnpatched(renderer, writeBuffer, readBuffer, deltaTime, maskActive);
+  camera.layers.enable(AO_EXCLUDE_LAYER);
+};
+
+// Dev only: cycle GTAO debug outputs ('o' key) to tune AO. Remove before shipping.
+if (import.meta.env.DEV) {
+  const AO_MODES = [
+    GTAOPass.OUTPUT.Default, GTAOPass.OUTPUT.AO,
+    GTAOPass.OUTPUT.Denoise, GTAOPass.OUTPUT.Normal, GTAOPass.OUTPUT.Depth,
+  ];
+  let aoMode = 0;
+  window.addEventListener('keydown', (e) => {
+    if (e.key !== 'o') return;
+    aoMode = (aoMode + 1) % AO_MODES.length;
+    gtaoPass.output = AO_MODES[aoMode];
+  });
+}
+
 const bloomPass = new UnrealBloomPass(
   new THREE.Vector2(window.innerWidth, window.innerHeight),
   0.4,  // strength
@@ -166,6 +240,7 @@ scene.add(fillLight);
 
 // --- Sky, Environment, Water ---
 const sky = createSky(scene);
+setCloudShadowTexture(sky.cloudTex);
 await loadTerrainCache();
 const environment = createEnvironment(scene);
 const water = createWater(scene);
@@ -482,6 +557,7 @@ function animate() {
   water.update(dt);
   birds.update(dt);
   sky.update(dt, camera);
+  updateCloudShadows(dt);
   environment.update(car.position); // keep the near-field grass ring with us
   roads.update(car.position); // show only the street lamps near the car
 
@@ -593,4 +669,5 @@ window.addEventListener('resize', () => {
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
   composer.setSize(window.innerWidth, window.innerHeight);
+  gtaoPass.setSize(window.innerWidth, window.innerHeight);
 });

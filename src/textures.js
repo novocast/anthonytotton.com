@@ -1,4 +1,12 @@
 import * as THREE from 'three';
+import {
+  HORIZON_WARM,
+  HORIZON_COOL,
+  MID_WARM,
+  MID_COOL,
+  TOP_COLOR,
+  SUN_DIR_XZ,
+} from './skybox.js';
 
 /**
  * Generate a procedural grass/asphalt ground texture using canvas.
@@ -482,18 +490,33 @@ export function createGrassTexture() {
 }
 
 /**
- * Tileable fractal value-noise texture — baked once and sampled by the sky
- * dome shader to shape a static, detailed cloud deck. Wraps seamlessly.
+ * Cloud noise atlas — FOUR noise fields packed into one RGBA texture.
+ *
+ * A texture fetch is the expensive part of the sky shader, so each fetch returns
+ * four independent noise fields rather than one value duplicated across three
+ * channels. The sky shader (src/skybox.js) and the cloud shadow term
+ * (src/cloudshadow.js) both depend on this exact channel layout:
+ *
+ *   R = fBm      smooth blobs        — low scud deck
+ *   G = billow   puffy cauliflower   — mid altocumulus deck (hero layer)
+ *   B = ridged   streaky filaments   — high cirrus deck, and warp.x
+ *   A = detail   high octaves only   — edge erosion, and warp.y
+ *
+ * DO NOT change this layout without updating both consumers.
+ *
+ * Tiles seamlessly: every octave's lattice index wraps at `cells`.
  */
 export function createCloudNoiseTexture() {
-  const SIZE = 256;
+  const SIZE = 512;                     // was 256 — the mid deck needs the detail
   const OCTAVES = [
-    { cells: 4, amp: 0.5 },
-    { cells: 8, amp: 0.25 },
+    { cells: 4,  amp: 0.50 },
+    { cells: 8,  amp: 0.25 },
     { cells: 16, amp: 0.14 },
     { cells: 32, amp: 0.08 },
     { cells: 64, amp: 0.03 },
   ];
+  // Which octaves feed the A (detail) channel — the high-frequency ones only.
+  const DETAIL_FROM = 2;
 
   // One random lattice per octave; indices wrap so the result tiles.
   const lattices = OCTAVES.map(({ cells }) => {
@@ -505,10 +528,21 @@ export function createCloudNoiseTexture() {
   const fade = (t) => t * t * (3 - 2 * t);
   const data = new Uint8Array(SIZE * SIZE * 4);
 
+  // Amplitude sums, so each field normalises to roughly 0..1.
+  let ampAll = 0;
+  let ampDetail = 0;
+  OCTAVES.forEach((o, k) => {
+    ampAll += o.amp;
+    if (k >= DETAIL_FROM) ampDetail += o.amp;
+  });
+
   for (let y = 0; y < SIZE; y++) {
     for (let x = 0; x < SIZE; x++) {
-      let v = 0;
-      let ampSum = 0;
+      let fbm = 0;
+      let billow = 0;
+      let ridged = 0;
+      let detail = 0;
+
       for (let o = 0; o < OCTAVES.length; o++) {
         const { cells, amp } = OCTAVES[o];
         const lat = lattices[o];
@@ -524,21 +558,45 @@ export function createCloudNoiseTexture() {
         const b = lat[y0 * cells + x1];
         const c = lat[y1 * cells + x0];
         const d = lat[y1 * cells + x1];
-        v += ((a + (b - a) * tx) + ((c + (d - c) * tx) - (a + (b - a) * tx)) * ty) * amp;
-        ampSum += amp;
+        const top = a + (b - a) * tx;
+        const bot = c + (d - c) * tx;
+        const n = top + (bot - top) * ty;          // this octave, 0..1
+
+        const signed = Math.abs(2 * n - 1);        // 0 at n=0.5, 1 at the extremes
+        const r = 1 - signed;                      // inverse of signed, pre-square
+
+        fbm    += n * amp;
+        billow += signed * amp;
+        ridged += r * r * amp;                      // squared: standard Musgrave
+                                                      // ridged-multifractal form —
+                                                      // breaks exact linear
+                                                      // complementarity with billow
+                                                      // and sharpens the filaments
+        if (o >= DETAIL_FROM) detail += n * amp;
       }
-      const byte = Math.max(0, Math.min(255, (v / ampSum) * 255)) | 0;
+
+      const enc = (v, sum) => Math.max(0, Math.min(255, (v / sum) * 255)) | 0;
       const i = (y * SIZE + x) * 4;
-      data[i] = data[i + 1] = data[i + 2] = byte;
-      data[i + 3] = 255;
+      data[i]     = enc(fbm,    ampAll);
+      data[i + 1] = enc(billow, ampAll);
+      data[i + 2] = enc(ridged, ampAll);
+      data[i + 3] = enc(detail, ampDetail);
     }
   }
 
   const texture = new THREE.DataTexture(data, SIZE, SIZE, THREE.RGBAFormat);
   texture.wrapS = THREE.RepeatWrapping;
   texture.wrapT = THREE.RepeatWrapping;
+  // Mipmaps: the sky projects this texture through dir.xz/(dir.y + k), which
+  // magnifies enormously near the horizon. Without mipmaps that shimmers as the
+  // camera moves. The projection is also strongly anisotropic, so mipmaps alone
+  // over-blur — the shader additionally fades the high-frequency contribution by
+  // altitude (see task 25). Both mechanisms are needed.
+  texture.generateMipmaps = true;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
   texture.magFilter = THREE.LinearFilter;
-  texture.minFilter = THREE.LinearFilter;
+  // Raw noise data, NOT colour — must stay linear or the fields get gamma-warped.
+  texture.colorSpace = THREE.NoColorSpace;
   texture.needsUpdate = true;
   return texture;
 }
@@ -828,56 +886,10 @@ export function createRoomAtlasTexture() {
 }
 
 /**
- * Soft, wispy cloud sprite (white puff, transparent edges) for the sky layer.
- */
-export function createCloudTexture() {
-  const size = 256;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d');
-
-  // Build a lumpy cloud from several overlapping radial blobs. A first pass of
-  // denser, more opaque lumps lays down a solid body (strong silhouette), then
-  // a second pass of softer puffs feathers the edges so it still melts into sky.
-  const body = 20;
-  for (let i = 0; i < body; i++) {
-    const cx = size * (0.22 + Math.random() * 0.56);
-    const cy = size * (0.4 + Math.random() * 0.32);
-    const r = size * (0.12 + Math.random() * 0.16);
-    const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
-    g.addColorStop(0, 'rgba(255,255,255,0.92)');
-    g.addColorStop(0.45, 'rgba(255,255,255,0.62)');
-    g.addColorStop(1, 'rgba(255,255,255,0)');
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.arc(cx, cy, r, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  const wisps = 12;
-  for (let i = 0; i < wisps; i++) {
-    const cx = size * (0.15 + Math.random() * 0.7);
-    const cy = size * (0.35 + Math.random() * 0.42);
-    const r = size * (0.16 + Math.random() * 0.2);
-    const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
-    g.addColorStop(0, 'rgba(255,255,255,0.34)');
-    g.addColorStop(0.5, 'rgba(255,255,255,0.16)');
-    g.addColorStop(1, 'rgba(255,255,255,0)');
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.arc(cx, cy, r, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  return texture;
-}
-
-/**
- * A cheap sky CubeTexture matching the SUNSET dome (slate zenith → mauve mid →
- * burning-orange horizon, in step with src/skybox.js), used as an environment
- * map so the river reflects the same golden-hour sky it sits beneath.
+ * A cheap sky CubeTexture matching the SUNSET dome (dark zenith -> azimuth-
+ * varying mid/horizon, in step with src/skybox.js), used as an environment
+ * map so the river reflects the same golden-hour sky it sits beneath. Colours
+ * are imported from skybox.js rather than duplicated so the two can't drift.
  */
 export function createSkyEnvMap() {
   const S = 128;
@@ -887,22 +899,31 @@ export function createSkyEnvMap() {
     paint(c.getContext('2d'));
     return c;
   };
+  const hex = (c) => '#' + c.getHexString();
 
-  // Side faces: vertical gradient echoing the dome — dusky slate zenith down
-  // through warm mauve to the burning orange horizon the water should catch.
-  const side = () => faceCanvas((ctx) => {
+  // Side faces: vertical gradient echoing the dome, one per horizontal
+  // direction so the cube reflects the same warm-toward-the-sun / cool-away
+  // asymmetry the dome shader has — otherwise the river would catch an
+  // azimuthally-flat sky while the dome overhead is clearly lopsided.
+  const side = (dirX, dirZ) => faceCanvas((ctx) => {
+    const az = (dirX * SUN_DIR_XZ.x + dirZ * SUN_DIR_XZ.y) * 0.5 + 0.5;
+    const warmth = Math.pow(Math.max(az, 0), 0.65);
+    const horizon = HORIZON_COOL.clone().lerp(HORIZON_WARM, warmth);
+    const mid = MID_COOL.clone().lerp(MID_WARM, warmth);
     const g = ctx.createLinearGradient(0, 0, 0, S);
-    g.addColorStop(0, '#27314e');    // dusky slate zenith
-    g.addColorStop(0.5, '#6b5a6e');  // warm mauve mid sky
-    g.addColorStop(0.8, '#c56a3e');  // deepening amber
-    g.addColorStop(1, '#ff9a4a');    // burning orange horizon
+    g.addColorStop(0, hex(TOP_COLOR));
+    g.addColorStop(0.5, hex(mid));
+    g.addColorStop(1, hex(horizon));
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, S, S);
   });
-  const top = () => faceCanvas((ctx) => { ctx.fillStyle = '#27314e'; ctx.fillRect(0, 0, S, S); });
+  const top = () => faceCanvas((ctx) => { ctx.fillStyle = hex(TOP_COLOR); ctx.fillRect(0, 0, S, S); });
   const bottom = () => faceCanvas((ctx) => { ctx.fillStyle = '#241d2a'; ctx.fillRect(0, 0, S, S); });
 
-  const tex = new THREE.CubeTexture([side(), side(), top(), bottom(), side(), side()]);
+  // CubeTexture face order: +X, -X, +Y, -Y, +Z, -Z.
+  const tex = new THREE.CubeTexture([
+    side(1, 0), side(-1, 0), top(), bottom(), side(0, 1), side(0, -1),
+  ]);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
   return tex;

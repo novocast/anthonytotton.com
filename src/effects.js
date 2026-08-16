@@ -35,6 +35,10 @@ export function createTireEffects(scene) {
   });
   const marks = new THREE.InstancedMesh(markGeo, markMat, MAX_MARKS);
   marks.frustumCulled = false;
+  // Layer 1: excluded from GTAOPass's own depth/normal prepass (see main.js) — the
+  // marks are semi-transparent decals, but that pass ignores alpha entirely and
+  // was reading each one as an opaque box.
+  marks.layers.set(1);
   const hidden = new THREE.Matrix4().makeScale(0, 0, 0);
   for (let i = 0; i < MAX_MARKS; i++) marks.setMatrixAt(i, hidden);
   marks.instanceMatrix.needsUpdate = true;
@@ -54,6 +58,9 @@ export function createTireEffects(scene) {
       depthWrite: false,
     }));
     sprite.visible = false;
+    // Layer 1: excluded from GTAOPass's own depth/normal prepass (see main.js) —
+    // same boxy-halo problem as the skid marks above.
+    sprite.layers.set(1);
     scene.add(sprite);
     smoke.push({ sprite, life: 0, maxLife: 0, vel: new THREE.Vector3() });
   }

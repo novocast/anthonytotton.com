@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
+import { applyCloudShadow } from './cloudshadow.js';
 
 /**
  * Build a simple placeholder car from box geometries.
@@ -206,12 +207,33 @@ function buildMaterialOverrides() {
   const wheelMetal = new THREE.MeshStandardMaterial({ color: 0xb8bcc4, roughness: 0.22, metalness: 0.95 });
   const caliperLetters = new THREE.MeshStandardMaterial({ color: 0xcccccc, roughness: 0.5, metalness: 0.4 });
 
+  // Task 26: judgment call — ClearLens is transparent cover glass with no
+  // emissive term (unlike RedLens/ReverseLens/HeadlightBulb below, and
+  // OrangeLight), so it dims with the rest of the body rather than staying
+  // lit. Non-emissive metal/rubber/trim materials get patched too; the
+  // emissive lens/bulb materials are skipped so a tail light or headlight
+  // bulb never dims just because a cloud passed over.
+  const clearLens = new THREE.MeshPhysicalMaterial({
+    color: 0xdde8ff, metalness: 0, roughness: 0.1, transparent: true, opacity: 0.5,
+  });
+  const headlightReflector = new THREE.MeshStandardMaterial({ color: 0xdddddd, roughness: 0.12, metalness: 1.0 });
+  const brakeHub = new THREE.MeshStandardMaterial({ color: 0x555555, roughness: 0.6, metalness: 0.7 });
+  const brakeRotorSteel = new THREE.MeshStandardMaterial({ color: 0x777777, roughness: 0.45, metalness: 0.9 });
+  const brakeCaliperPaint = new THREE.MeshStandardMaterial({ color: 0x7a1015, roughness: 0.35, metalness: 0.4 });
+
+  // The car is 4.6m long and its meshes are not instanced, so a single cloud
+  // shadow value across the whole vehicle (via modelMatrix * transformed) is
+  // correct, not a limitation — see task 26's note on the car specifically.
+  [paint, glass, clearLens, blackGloss, blackMatte, aluminum, tire, wheelMetal,
+    caliperLetters, headlightReflector, brakeHub, brakeRotorSteel, brakeCaliperPaint,
+  ].forEach(applyCloudShadow);
+
   return {
     Body: paint,
     Glass: glass,
-    ClearLens: new THREE.MeshPhysicalMaterial({
-      color: 0xdde8ff, metalness: 0, roughness: 0.1, transparent: true, opacity: 0.5,
-    }),
+    ClearLens: clearLens,
+    // Emissive — skipped, per the spec's skip-list plus this judgment call
+    // (OrangeLight is emissive too, so it joins the skip-list by the same logic).
     RedLens: new THREE.MeshPhysicalMaterial({
       color: 0x8a0f14, metalness: 0, roughness: 0.15, clearcoat: 0.8,
       emissive: 0xcc0000, emissiveIntensity: 0.15,
@@ -226,7 +248,7 @@ function buildMaterialOverrides() {
     HeadlightBulb: new THREE.MeshStandardMaterial({
       color: 0xffffee, emissive: 0xffffdd, emissiveIntensity: 0.5, roughness: 0.2,
     }),
-    HeadlightReflector: new THREE.MeshStandardMaterial({ color: 0xdddddd, roughness: 0.12, metalness: 1.0 }),
+    HeadlightReflector: headlightReflector,
     BlackTrim: blackGloss,
     BlackTrimMatte: blackMatte,
     BlackUnderBody: blackMatte,
@@ -237,9 +259,9 @@ function buildMaterialOverrides() {
     TireRubberSidewallPolish: tire,
     WheelAluminumBarrel: wheelMetal,
     WheelAluminumPolished: wheelMetal,
-    BrakeHub: new THREE.MeshStandardMaterial({ color: 0x555555, roughness: 0.6, metalness: 0.7 }),
-    BrakeRotorSteel: new THREE.MeshStandardMaterial({ color: 0x777777, roughness: 0.45, metalness: 0.9 }),
-    BrakeCaliperPaint: new THREE.MeshStandardMaterial({ color: 0x7a1015, roughness: 0.35, metalness: 0.4 }),
+    BrakeHub: brakeHub,
+    BrakeRotorSteel: brakeRotorSteel,
+    BrakeCaliperPaint: brakeCaliperPaint,
     BrakeCaliperLettering: caliperLetters,
   };
 }

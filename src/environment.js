@@ -34,6 +34,7 @@ import {
   setFarmlandTest,
 } from './parcels.js';
 import { createBoundaries } from './boundaries.js';
+import { applyCloudShadow } from './cloudshadow.js';
 
 // ── Constants ──────────────────────────────────────────────────────────────
 const GROUND_Y = GROUND_BASE;   // terrain base height (shared)
@@ -318,6 +319,9 @@ function createTerrain(group) {
     roughness: 0.95,
     metalness: 0.0,
   });
+  // Task 26: the main event — the terrain field plane is ~55% of the frame,
+  // so cloud shadows here are what breaks up the flat mid-distance.
+  applyCloudShadow(fieldMat);
   let fallbackMesh = null;
   let terrainState = { update: () => {}, dispose: () => {} };
   if (isTerrainCacheLoaded()) {
@@ -338,6 +342,7 @@ function createTerrain(group) {
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -1,
   });
+  applyCloudShadow(cityMat);
   const citySegments = CITY_SIZE / 4;
   group.add(displacedGround(CITY_SIZE, citySegments, cityMat, GROUND_Y + 0.04, CITY_CENTRE));
 

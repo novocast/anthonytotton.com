@@ -15,6 +15,7 @@ import {
   createHedgeTexture,
   createRailingTexture,
 } from './textures.js';
+import { applyCloudShadow } from './cloudshadow.js';
 
 const HEDGE_HEIGHT = 1.15;
 const HEDGE_WIDTH = 1.9;
@@ -447,7 +448,7 @@ function roadBoundarySpans(road, side, offset, buildings) {
 function corridorMaterial(type) {
   if (type === 'armco' && !armcoTextures) armcoTextures = createArmcoTexture();
   if (type === 'hedge' && !hedgeTexture) hedgeTexture = createHedgeTexture();
-  return new THREE.MeshStandardMaterial({
+  const mat = new THREE.MeshStandardMaterial({
     color: type === 'hedge' ? 0xffffff : type === 'armco' ? 0x7d8587 : type === 'quayrail' ? 0x34383a : type === 'railing' ? 0x2e3238 : 0x5e5140,
     map: type === 'hedge' ? hedgeTexture : type === 'armco' ? armcoTextures.map : null,
     bumpMap: type === 'armco' ? armcoTextures.bumpMap : null,
@@ -457,6 +458,15 @@ function corridorMaterial(type) {
     alphaTest: type === 'hedge' ? 0.35 : 0,
     side: THREE.DoubleSide,
   });
+  // Task 26: these are the roadside hedge/wall/armco/railing/quayrail ribbon
+  // meshes — plain (non-instanced) BufferGeometry built with absolute world
+  // XZ baked into the vertices, so modelMatrix * transformed is valid, and
+  // they're short enough (~1-1.2m) that the "vertical face samples a
+  // constant" objection that excludes buildings doesn't really bite. Called
+  // once per bucket per type, so like roads.js this produces several
+  // materials sharing one cache key — acceptable per the task 26 spec.
+  applyCloudShadow(mat);
+  return mat;
 }
 
 function buildRoadCorridorBucket(items) {
@@ -610,6 +620,19 @@ export function createBoundaries(parent, bounds, heightAt = getGroundHeight) {
   const wallMaterial = new THREE.MeshStandardMaterial({
     map: stone.map, bumpMap: stone.bumpMap, bumpScale: 0.12, roughness: 0.95,
   });
+  // Task 26: farmland field-boundary hedges/walls. Each is a single shared
+  // material instance (unlike corridorMaterial's per-bucket duplication) used
+  // by plain, non-instanced meshes with absolute world XZ baked into the
+  // geometry, so this is the cleanest boundaries.js case to patch. Skipped
+  // entirely: everything built via addInstances (posts, verge markers,
+  // bollards) — those are InstancedMesh, and modelMatrix * transformed does
+  // NOT include the per-instance transform, so every instance in the mesh
+  // would get an identical (and likely wrong) shadow value. Also skipped:
+  // the thin railing-bar/wire ironwork ribbons in buildRoadCorridorBucket —
+  // technically patchable (non-instanced), but the visual payoff on a few
+  // centimetres of ironwork is nil next to the added compile surface.
+  hedgeMaterials.forEach(applyCloudShadow);
+  applyCloudShadow(wallMaterial);
 
   hedgeGrid.build(parent, (items) => {
     const data = { positions: [], uvs: [], indices: [] };

@@ -52,6 +52,9 @@ export function createBirds(scene) {
     });
     const sprite = new THREE.Sprite(material);
     sprite.scale.setScalar(orbit.scale);
+    // Layer 1: excluded from GTAOPass's own depth/normal prepass (see main.js) —
+    // otherwise each bird's alpha-blended quad reads as a solid box there.
+    sprite.layers.set(1);
     group.add(sprite);
     birds.push({ sprite, orbit, angle: orbit.phase });
   }

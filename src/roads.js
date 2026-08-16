@@ -11,6 +11,7 @@ import {
   createSkyEnvMap,
 } from './textures.js';
 import { SUN_POSITION } from './skybox.js';
+import { applyCloudShadow } from './cloudshadow.js';
 import {
   terrainHeight,
   groundHeight,
@@ -319,6 +320,13 @@ function buildRoadRibbon(centreline, width, texture, bumpTexture, heightFn) {
     polygonOffsetUnits: -1,
   });
 
+  // The road is a large bright surface; leaving it unshadowed would make it
+  // float above a darkened field it crosses. buildRoadRibbon creates a new
+  // material per road (task 32 hasn't landed to share one), so this runs
+  // ~22 times producing 22 programs sharing one customProgramCacheKey — the
+  // task 26 spec calls that acceptable.
+  applyCloudShadow(mat);
+
   const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;
   return mesh;
@@ -359,6 +367,7 @@ const pavementMat = new THREE.MeshStandardMaterial({
   polygonOffsetFactor: -1,
   polygonOffsetUnits: -1,
 });
+applyCloudShadow(pavementMat);
 
 const avenueMedianMat = new THREE.MeshStandardMaterial({
   color: 0x647052,
@@ -432,6 +441,7 @@ const shoulderMat = new THREE.MeshStandardMaterial({
   roughness: 1.0,
   metalness: 0.0,
 });
+applyCloudShadow(shoulderMat);
 
 const laybyMat = new THREE.MeshStandardMaterial({
   color: 0x454247,
