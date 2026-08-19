@@ -2,12 +2,12 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import {
   createWaterNormalTexture,
-  createSkyEnvMap,
   createSunGlitterTexture,
   createWarehouseArchTexture,
   createViaductArchTexture,
 } from './textures.js';
 import { SUN_POSITION } from './skybox.js';
+import { getSkyEnvMap } from './skyenv.js';
 import {
   RIVER_CENTERLINE,
   riverHalfWidth,
@@ -113,7 +113,7 @@ function bankHeight(x, z) {
 }
 
 // ── River ribbon: a wide flat strip following the centreline at WATER_Y ──────
-function buildRiver(group) {
+function buildRiver(group, renderer) {
   // Width tapers along the river, and the surface FALLS along it (-8 in the
   // headwater to -24 at the estuary — see waterSurfaceY). Both edge vertices of
   // a station take that station's own surface height (the 3rd/4th ribbon()
@@ -129,7 +129,7 @@ function buildRiver(group) {
 
   const normalMap = createWaterNormalTexture();
   normalMap.repeat.set(8, 60);
-  const envMap = createSkyEnvMap();
+  const envMap = getSkyEnvMap(renderer);
 
   // Sunset grade: a dark slate body so steep views read as deep, cool water,
   // while the low-roughness metallic surface catches the burning-orange horizon
@@ -821,11 +821,13 @@ async function loadBridgeModel(group, b) {
 
 /**
  * Build the river + quaysides + bridge and add them to the scene.
+ * @param {THREE.WebGLRenderer} renderer  Used to prefilter the shared env map
+ *   (see skyenv.js) for the river's reflection.
  * @returns {{ update(dt: number): void }}
  */
-export function createWater(scene) {
+export function createWater(scene, renderer) {
   const group = new THREE.Group();
-  const waterNormal = buildRiver(group);
+  const waterNormal = buildRiver(group, renderer);
   buildSunGlitter(group);
   buildQuays(group);
   buildQuayWalls(group);

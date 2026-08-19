@@ -8,9 +8,9 @@ import {
   createGlassRoughnessTexture,
   createLitWindowTexture,
   createRoomAtlasTexture,
-  createSkyEnvMap,
 } from './textures.js';
 import { SUN_POSITION } from './skybox.js';
+import { getSkyEnvMap } from './skyenv.js';
 import { applyCloudShadow } from './cloudshadow.js';
 import {
   terrainHeight,
@@ -755,7 +755,7 @@ function collectSkyline(out, texCount) {
 // grouped by (texture, tower-ness) since those two things determine the
 // material. Materials are cached across cells so equal buckets share one
 // material/shader instead of recompiling per cell.
-function buildBuildingLayer(group, grid, texes) {
+function buildBuildingLayer(group, grid, texes, renderer) {
   const unitBox = new THREE.BoxGeometry(1, 1, 1);
   const crownGeometries = {
     stepped: unitBox,
@@ -769,7 +769,7 @@ function buildBuildingLayer(group, grid, texes) {
   // roughness 0.55 vs 0.6 between a tower and a building is not a visible
   // difference, and halving the material count roughly halves how many
   // per-cell InstancedMeshes the buildings/towers in a town cell need.
-  const envMap = createSkyEnvMap();
+  const envMap = getSkyEnvMap(renderer);
   const glassTextures = texes.map((_, index) => createGlassFacadeTexture(index));
   const glassRoughnessTextures = texes.map((_, index) => createGlassRoughnessTexture(index));
   const litTextures = texes.map((_, index) => createLitWindowTexture(index));
@@ -920,8 +920,10 @@ function createInteriorMaterial(atlas, envMap) {
 /**
  * Build the whole road network (tarmac + street lights + roadside buildings)
  * and add it to the scene.
+ * @param {THREE.WebGLRenderer} renderer  Used to prefilter the shared env map
+ *   (see skyenv.js) for the city's glass towers.
  */
-export function buildRoads(scene) {
+export function buildRoads(scene, renderer) {
   const group = new THREE.Group();
 
   // Shared road texture; per-mesh UVs carry the tiling so repeat stays (1,1).
@@ -1022,7 +1024,7 @@ export function buildRoads(scene) {
   PLACED_BUILDINGS = buildingItems;
   const buildingGrid = createBucketGrid();
   for (const b of buildingItems) buildingGrid.add(b.x, b.z, b);
-  buildBuildingLayer(group, buildingGrid, texes);
+  buildBuildingLayer(group, buildingGrid, texes, renderer);
 
   scene.add(group);
 

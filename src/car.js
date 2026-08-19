@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { applyCloudShadow } from './cloudshadow.js';
+import { getSkyEnvMap } from './skyenv.js';
 
 /**
  * Build a simple placeholder car from box geometries.
@@ -75,7 +76,7 @@ export function createCar() {
     [0.9, 0.2, -1.3],
   ];
 
-  const wheels = [];
+  let wheels = [];
   for (const pos of wheelPositions) {
     const wheelGroup = new THREE.Group();
     wheelGroup.rotation.order = 'YXZ'; // steer (y) first, then spin (x)
@@ -123,6 +124,18 @@ export function createCar() {
   taillightR.position.set(0.6, 0.4, -2.12);
   group.add(taillightR);
 
+  // Sort into a known order: FL, FR, RL, RR. Task 29's per-wheel suspension
+  // indexes wheels[i] against a matching FL/FR/RL/RR offsets array, so the
+  // order here must agree with that convention even for this placeholder.
+  // Bucket by front/rear on the SIGN of z first, then order each pair by x —
+  // sorting by raw z difference alone (with x only as a tiebreak) breaks the
+  // moment a model's left/right wheels aren't bit-exact on z (see car.js's
+  // upgradeCarModel, where this bit).
+  wheels = [
+    ...wheels.filter((wh) => wh.position.z < 0).sort((a, b) => a.position.x - b.position.x),
+    ...wheels.filter((wh) => wh.position.z >= 0).sort((a, b) => a.position.x - b.position.x),
+  ];
+
   // Store wheels reference for animation. Forward is -Z, so front wheels
   // are the pair with negative z.
   group.userData.wheels = wheels;
@@ -132,78 +145,59 @@ export function createCar() {
   return group;
 }
 
-// 1994+ Mitsubishi GTO/3000GT Mariana Blue Pearl (T78)
-const MARIANA_BLUE = 0x1c3f9e;
-
-/**
- * Small procedural environment map matching the dusk scene, so the paint
- * clearcoat, glass and chrome have something to reflect.
- */
-function buildEnvMap(renderer) {
-  const envScene = new THREE.Scene();
-
-  // Golden hour gradient sky dome: deep purple overhead, warm gold horizon.
-  const canvas = document.createElement('canvas');
-  canvas.width = 4;
-  canvas.height = 64;
-  const ctx = canvas.getContext('2d');
-  const grad = ctx.createLinearGradient(0, 0, 0, 64);
-  grad.addColorStop(0.0, '#0d0828');
-  grad.addColorStop(0.35, '#2a1040');
-  grad.addColorStop(0.5, '#7a2848');
-  grad.addColorStop(0.55, '#c85030');
-  grad.addColorStop(0.65, '#e88840');
-  grad.addColorStop(0.8, '#f0a850');
-  grad.addColorStop(1.0, '#2a2010');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 4, 64);
-  const skyTex = new THREE.CanvasTexture(canvas);
-  skyTex.colorSpace = THREE.SRGBColorSpace;
-
-  const dome = new THREE.Mesh(
-    new THREE.SphereGeometry(50, 16, 16),
-    new THREE.MeshBasicMaterial({ map: skyTex, side: THREE.BackSide })
-  );
-  envScene.add(dome);
-
-  // A warm golden-hour sun for specular highlights.
-  const sun = new THREE.Mesh(
-    new THREE.SphereGeometry(5, 8, 8),
-    new THREE.MeshBasicMaterial({ color: 0xff8833 })
-  );
-  sun.material.color.multiplyScalar(10);
-  sun.position.set(20, 12, -15);
-  envScene.add(sun);
-
-  const pmrem = new THREE.PMREMGenerator(renderer);
-  const envMap = pmrem.fromScene(envScene, 0.04).texture;
-  pmrem.dispose();
-  return envMap;
-}
+// 1994+ Mitsubishi GTO/3000GT Mariana Blue Pearl (T78).
+//
+// Lightened/more-saturated from the real paint code's 0x1c3f9e (task 31 Part C):
+// at metalness 0.85 the paint is almost all reflection, and under this scene's
+// warm sunset env map the original albedo read as pale silver-lavender rather
+// than blue. Raising lightness/saturation here (not envMapIntensity, which
+// would also brighten the sunset highlight past a tight hot spot) got it back
+// to unmistakably blue without giving up the reflectivity.
+const MARIANA_BLUE = 0x134be5;
 
 /**
  * Material overrides for the GLB, keyed by material name from the source model.
  * The GLB ships no textures — everything is coloured here.
  */
 function buildMaterialOverrides() {
+  // metalness 0.85: pearl paint is mica flake in a binder, so reflections take the
+  // paint's colour. The previous 0.38 sat in the range where the surface both tints
+  // its reflections AND keeps a diffuse term, which desaturates and dulls the blue —
+  // the classic uncanny-valley metalness value.
+  //
+  // clearcoatRoughness 0.03: a clear coat is the smoothest surface on the car. The
+  // previous 0.25 blurred the sun's reflection into a smear.
+  //
+  // Chosen over the Model B (dielectric + clearcoat) alternative per the task 31
+  // Part C A/B test — see that file for the recorded comparison.
   const paint = new THREE.MeshPhysicalMaterial({
     color: MARIANA_BLUE,
-    metalness: 0.38,
-    roughness: 0.48,
-    clearcoat: 0.35,
-    clearcoatRoughness: 0.25,
+    metalness: 0.85,
+    roughness: 0.42,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.03,
   });
+  // Car glass. transmission rather than opacity, so Fresnel does the work: nearly
+  // clear head-on, near-mirror at a grazing angle — which is what makes a windscreen
+  // read, and very visible in the reference render. The GLB has a modelled interior,
+  // so there is something worth seeing through.
   const glass = new THREE.MeshPhysicalMaterial({
-    color: 0x8faccc,
-    metalness: 0,
-    roughness: 0.05,
+    color: 0xaec4dc,
+    metalness: 0.0,
+    roughness: 0.02,
+    transmission: 0.92,
+    thickness: 0.006,        // metres — car glass is ~5-6mm
+    ior: 1.52,               // soda-lime glass
     transparent: true,
-    opacity: 0.35,
+    opacity: 1.0,            // transmission handles see-through; opacity stays 1
   });
-  const blackGloss = new THREE.MeshStandardMaterial({ color: 0x0d0d0d, roughness: 0.4, metalness: 0.2 });
+  const blackGloss = new THREE.MeshStandardMaterial({ color: 0x0d0d0d, roughness: 0.32, metalness: 0.2 });
   const blackMatte = new THREE.MeshStandardMaterial({ color: 0x141414, roughness: 0.9 });
   const aluminum = new THREE.MeshStandardMaterial({ color: 0x9a9da3, roughness: 0.4, metalness: 0.9 });
   const tire = new THREE.MeshStandardMaterial({ color: 0x0a0a0a, roughness: 0.95 });
+  // Tyre sidewall is noticeably glossier than the tread — its own material so the
+  // wheels read as rubber rather than as black plastic.
+  const tireSidewall = new THREE.MeshStandardMaterial({ color: 0x0d0d0d, roughness: 0.62 });
   const wheelMetal = new THREE.MeshStandardMaterial({ color: 0xb8bcc4, roughness: 0.22, metalness: 0.95 });
   const caliperLetters = new THREE.MeshStandardMaterial({ color: 0xcccccc, roughness: 0.5, metalness: 0.4 });
 
@@ -214,7 +208,7 @@ function buildMaterialOverrides() {
   // emissive lens/bulb materials are skipped so a tail light or headlight
   // bulb never dims just because a cloud passed over.
   const clearLens = new THREE.MeshPhysicalMaterial({
-    color: 0xdde8ff, metalness: 0, roughness: 0.1, transparent: true, opacity: 0.5,
+    color: 0xdde8ff, metalness: 0, roughness: 0.04, transparent: true, opacity: 0.5,
   });
   const headlightReflector = new THREE.MeshStandardMaterial({ color: 0xdddddd, roughness: 0.12, metalness: 1.0 });
   const brakeHub = new THREE.MeshStandardMaterial({ color: 0x555555, roughness: 0.6, metalness: 0.7 });
@@ -224,7 +218,7 @@ function buildMaterialOverrides() {
   // The car is 4.6m long and its meshes are not instanced, so a single cloud
   // shadow value across the whole vehicle (via modelMatrix * transformed) is
   // correct, not a limitation — see task 26's note on the car specifically.
-  [paint, glass, clearLens, blackGloss, blackMatte, aluminum, tire, wheelMetal,
+  [paint, glass, clearLens, blackGloss, blackMatte, aluminum, tire, tireSidewall, wheelMetal,
     caliperLetters, headlightReflector, brakeHub, brakeRotorSteel, brakeCaliperPaint,
   ].forEach(applyCloudShadow);
 
@@ -256,7 +250,7 @@ function buildMaterialOverrides() {
     AluminumBrushed: aluminum,
     'AluminumBrushed.001': aluminum,
     TireRubber: tire,
-    TireRubberSidewallPolish: tire,
+    TireRubberSidewallPolish: tireSidewall,
     WheelAluminumBarrel: wheelMetal,
     WheelAluminumPolished: wheelMetal,
     BrakeHub: brakeHub,
@@ -283,16 +277,34 @@ export async function upgradeCarModel(car, renderer) {
 
   const overrides = buildMaterialOverrides();
 
-  // Reflections on the shiny bits (paint, glass, chrome, lenses).
+  // Reflections on the shiny bits (paint, glass, chrome, lenses). One shared
+  // map (task 28) — the same env everything reflective in the scene uses, so
+  // the car's paint agrees with the sky it's parked under rather than
+  // reflecting its own disagreeing sunset.
   if (renderer) {
-    const envMap = buildEnvMap(renderer);
+    const envMap = getSkyEnvMap(renderer);
+    // Per-material intensity: paint and glass are both nearly-all-reflection
+    // surfaces (task 31), so their brightness is set here rather than by albedo.
+    // Glass sits above paint because a grazing reflection off glass is brighter
+    // than off paint. HeadlightReflector and ClearLens are raised so the pods'
+    // glass/chrome catch the sunset now that the beams default off (task 30).
+    // TireRubberSidewallPolish sits well below the rest — 0.62 roughness rubber
+    // shouldn't glow, just avoid reading flat.
+    const intensities = {
+      Body: 1.25,
+      Glass: 1.6,
+      ClearLens: 1.5,
+      HeadlightReflector: 1.4,
+      TireRubberSidewallPolish: 0.3,
+    };
     for (const name of [
       'Body', 'Glass', 'ClearLens', 'RedLens', 'ReverseLens',
       'WheelAluminumBarrel', 'WheelAluminumPolished', 'AluminumBrushed',
       'AluminumBrushed.001', 'HeadlightReflector', 'BlackTrim',
+      'TireRubberSidewallPolish',
     ]) {
       overrides[name].envMap = envMap;
-      overrides[name].envMapIntensity = name === 'Body' ? 0.12 : 0.08;
+      overrides[name].envMapIntensity = intensities[name] ?? 0.08;
     }
   }
 
@@ -320,7 +332,7 @@ export async function upgradeCarModel(car, renderer) {
 
   // Re-pivot the wheels so they can spin on their axles.
   // (Only rim/tire/hub/rotor are in these nodes — calipers stay on the chassis.)
-  const wheels = [];
+  let wheels = [];
   for (let i = 0; i < 4; i++) {
     const wheelNode = gltf.scene.getObjectByName(`wheel_${i}`);
     if (!wheelNode) continue;
@@ -350,26 +362,68 @@ export async function upgradeCarModel(car, renderer) {
     pods.push(pivot);
   }
 
-  // Headlight beams: one spotlight per pod, following the car.
+  // Headlight beams.
+  //
+  // decay: 2.0 is the physically correct inverse-square falloff. The previous 1.0 is
+  // non-physical and produced a flat, evenly-lit cone with a hard terminating edge —
+  // the "torch" look. penumbra raised to 0.85 so the cone edge is soft rather than a
+  // crisp ellipse on the tarmac.
+  //
+  // Intensity has to rise a lot to compensate: at decay 1 the old value of 150 gave
+  // roughly 150/d at distance d (10 lux at 15m); at decay 2 the same illuminance needs
+  // 150 * 15 = 2250. Start at 2200 and tune.
+  const BEAM_INTENSITY = 2200;
+
   const spots = pods.map((pod) => {
-    const spot = new THREE.SpotLight(0xfff2d0, 0, 60, 0.45, 0.5, 1.0);
+    const spot = new THREE.SpotLight(0xfff2d0, 0, 70, 0.42, 0.85, 2.0);
+    //                                distance ^^  angle ^^^^  ^^^^ penumbra, decay
     spot.position.set(pod.position.x, pod.position.y + 0.1, pod.position.z);
-    spot.target.position.set(pod.position.x, -0.5, pod.position.z - 18);
+    spot.target.position.set(pod.position.x, -0.9, pod.position.z - 22);
     carModel.add(spot);
     carModel.add(spot.target);
     return spot;
   });
+  // Do not enable castShadow on these spotlights: two extra shadow maps for a light
+  // that is off by default is a poor trade, and the beam is a pool of light on
+  // tarmac, not a shadow caster.
 
   // Light state driven each frame from the controls (see DrivingControls.update).
   const bulbMat = overrides.HeadlightBulb;
   const redMat = overrides.RedLens;
   const reverseMat = overrides.ReverseLens;
+  const rotorMat = overrides.BrakeRotorSteel;
   const POD_OPEN = 0.55; // radians
-  const state = { headlightsOn: true, podAngle: 0, braking: false, reversing: false };
+
+  // Three INDEPENDENT states.
+  //
+  // podsUp defaults true: the pop-up pods are a signature GTO feature and the raised
+  // pods give the nose a better line, so they belong in the opening shot.
+  //
+  // beamsOn defaults FALSE: the sun sits at 7.6 degrees elevation and only ~26
+  // degrees off the direction of travel, so a 150-candela cone into it reads as a
+  // torch in daylight. With the beams off, the env-mapped reflector and clear lens
+  // catch the sunset as reflections instead, which looks better and reads as glass.
+  //
+  // sidelightsOn defaults true: glowing tail lights are the reference render's
+  // signature, and they cost nothing.
+  const state = {
+    podsUp: true,
+    beamsOn: false,
+    sidelightsOn: true,
+    podAngle: POD_OPEN, // start raised; no animation on load
+    braking: false,
+    reversing: false,
+    rotorHeat: 0,
+  };
+  for (const pod of pods) pod.rotation.x = POD_OPEN;
+
   car.userData.fx = {
-    toggleHeadlights() {
-      state.headlightsOn = !state.headlightsOn;
-    },
+    togglePods() { state.podsUp = !state.podsUp; },
+    toggleBeams() { state.beamsOn = !state.beamsOn; },
+    toggleSidelights() { state.sidelightsOn = !state.sidelightsOn; },
+    // Back-compat: the old single toggle drove pods and beams together.
+    // Now maps to beams only, since the pods are up by default.
+    toggleHeadlights() { state.beamsOn = !state.beamsOn; },
     setBraking(braking) {
       state.braking = braking;
     },
@@ -377,21 +431,53 @@ export async function upgradeCarModel(car, renderer) {
       state.reversing = reversing;
     },
     update(dt) {
-      const target = state.headlightsOn ? POD_OPEN : 0;
+      const target = state.podsUp ? POD_OPEN : 0;
       state.podAngle += (target - state.podAngle) * Math.min(1, dt * 5);
       for (const pod of pods) pod.rotation.x = state.podAngle;
 
-      const beamOn = state.headlightsOn && state.podAngle > POD_OPEN * 0.6;
-      for (const spot of spots) spot.intensity = beamOn ? 150 : 0;
-      bulbMat.emissiveIntensity = beamOn ? 3.0 : 0.2;
+      // Beams need the pods actually raised — a beam through a closed pod would
+      // shine through bodywork.
+      const beamLive = state.beamsOn && state.podAngle > POD_OPEN * 0.6;
+      for (const spot of spots) spot.intensity = beamLive ? BEAM_INTENSITY : 0;
 
-      // Tail lights: dim with headlights on, bright when braking.
-      redMat.emissiveIntensity = state.braking ? 2.5 : state.headlightsOn ? 0.7 : 0.15;
+      // Bulb emissive: hot when lit, otherwise LOW so the lens reads as reflective
+      // glass rather than as a switched-off lamp with a grey blob in it.
+      bulbMat.emissiveIntensity = beamLive ? 3.0 : 0.15;
+
+      // Tail lights: brightest under braking, warm glow on sidelights, near-dark off.
+      redMat.emissiveIntensity = state.braking ? 2.5
+        : state.sidelightsOn ? 1.2
+        : 0.15;
 
       // Reverse lamps: white when actually rolling backwards.
       reverseMat.emissiveIntensity = state.reversing ? 2.0 : 0.03;
+
+      // Rotor glow under sustained heavy braking. Accumulates and decays, so a stab
+      // of the brakes does nothing but a long descent on the escarpment (task 14)
+      // heats them up. Asymmetric rates: heats slowly, cools faster.
+      const heatTarget = state.braking ? 1 : 0;
+      state.rotorHeat += (heatTarget - state.rotorHeat) * Math.min(1, dt * (state.braking ? 0.35 : 0.8));
+      rotorMat.emissive.setHex(0xff3300);
+      rotorMat.emissiveIntensity = state.rotorHeat * 1.6;
     },
   };
+
+  // Sort into a known order: FL, FR, RL, RR. Forward is -Z, so front is z<0;
+  // left is x<0. Also EXPORT the measured offsets (task 29) so the suspension
+  // code uses the model's real track and wheelbase rather than hardcoded
+  // guesses. After sorting: [0]=FL, [1]=FR, [2]=RL, [3]=RR.
+  //
+  // Bucket by front/rear on the SIGN of z first, then order each pair by x.
+  // Sorting by raw z difference (with x only as a tiebreak) looked right on
+  // paper but broke in practice: the model's left/right wheels are not
+  // bit-exact on z (real mesh asymmetry, ~1mm), so that tiny leftover
+  // difference wins over x and silently swaps RL/RR. Caught by comparing
+  // wheelOffsets against the model in-browser — see task 29 Part E.
+  wheels = [
+    ...wheels.filter((wh) => wh.position.z < 0).sort((a, b) => a.position.x - b.position.x),
+    ...wheels.filter((wh) => wh.position.z >= 0).sort((a, b) => a.position.x - b.position.x),
+  ];
+  const wheelOffsets = wheels.map((wheelPivot) => ({ x: wheelPivot.position.x, z: wheelPivot.position.z }));
 
   // Swap: drop the placeholder boxes, keep the same car group (and its physics state).
   for (const child of [...car.children]) {
@@ -402,4 +488,11 @@ export async function upgradeCarModel(car, renderer) {
   // Nose faces -Z in carModel space, so front wheels are the negative-z pair.
   car.userData.frontWheels = wheels.filter((w) => w.position.z < 0);
   car.userData.rearWheels = wheels.filter((w) => w.position.z >= 0);
+  car.userData.wheelOffsets = wheelOffsets;
+  // The placeholder's wheel array/offsets no longer apply — clear the
+  // suspension smoothing state and recorded rest heights so task 29's
+  // per-wheel contact code re-initialises against the real model instead of
+  // easing in from stale placeholder numbers (which would visibly jolt).
+  car.userData.susp = null;
+  car.userData.wheelRestY = null;
 }

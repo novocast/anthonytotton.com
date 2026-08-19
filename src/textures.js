@@ -1,12 +1,4 @@
 import * as THREE from 'three';
-import {
-  HORIZON_WARM,
-  HORIZON_COOL,
-  MID_WARM,
-  MID_COOL,
-  TOP_COLOR,
-  SUN_DIR_XZ,
-} from './skybox.js';
 
 /**
  * Generate a procedural grass/asphalt ground texture using canvas.
@@ -883,50 +875,6 @@ export function createRoomAtlasTexture() {
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   return texture;
-}
-
-/**
- * A cheap sky CubeTexture matching the SUNSET dome (dark zenith -> azimuth-
- * varying mid/horizon, in step with src/skybox.js), used as an environment
- * map so the river reflects the same golden-hour sky it sits beneath. Colours
- * are imported from skybox.js rather than duplicated so the two can't drift.
- */
-export function createSkyEnvMap() {
-  const S = 128;
-  const faceCanvas = (paint) => {
-    const c = document.createElement('canvas');
-    c.width = S; c.height = S;
-    paint(c.getContext('2d'));
-    return c;
-  };
-  const hex = (c) => '#' + c.getHexString();
-
-  // Side faces: vertical gradient echoing the dome, one per horizontal
-  // direction so the cube reflects the same warm-toward-the-sun / cool-away
-  // asymmetry the dome shader has — otherwise the river would catch an
-  // azimuthally-flat sky while the dome overhead is clearly lopsided.
-  const side = (dirX, dirZ) => faceCanvas((ctx) => {
-    const az = (dirX * SUN_DIR_XZ.x + dirZ * SUN_DIR_XZ.y) * 0.5 + 0.5;
-    const warmth = Math.pow(Math.max(az, 0), 0.65);
-    const horizon = HORIZON_COOL.clone().lerp(HORIZON_WARM, warmth);
-    const mid = MID_COOL.clone().lerp(MID_WARM, warmth);
-    const g = ctx.createLinearGradient(0, 0, 0, S);
-    g.addColorStop(0, hex(TOP_COLOR));
-    g.addColorStop(0.5, hex(mid));
-    g.addColorStop(1, hex(horizon));
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, S, S);
-  });
-  const top = () => faceCanvas((ctx) => { ctx.fillStyle = hex(TOP_COLOR); ctx.fillRect(0, 0, S, S); });
-  const bottom = () => faceCanvas((ctx) => { ctx.fillStyle = '#241d2a'; ctx.fillRect(0, 0, S, S); });
-
-  // CubeTexture face order: +X, -X, +Y, -Y, +Z, -Z.
-  const tex = new THREE.CubeTexture([
-    side(1, 0), side(-1, 0), top(), bottom(), side(0, 1), side(0, -1),
-  ]);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.needsUpdate = true;
-  return tex;
 }
 
 /**

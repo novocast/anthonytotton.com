@@ -12,11 +12,13 @@ import { createEnvironment } from './environment.js';
 import { createWater } from './water.js';
 import { createBirds } from './birds.js';
 import { buildRoads, nearestRoadCorridor, ROAD_LIFT } from './roads.js';
-import { DrivingControls } from './controls.js';
+import { DrivingControls, TOP_SPEED_MPS } from './controls.js';
+import { createFlyCam } from './flycam.js';
 import { loadFont } from './text3d.js';
 import { createDomainText, linkObjects } from './links.js';
 import { createMinimap } from './minimap.js';
 import { createHud } from './hud.js';
+import { createCluster } from './cluster.js';
 import { createFullMap } from './fullmap.js';
 import { createTireEffects } from './effects.js';
 import { createRoadCorridors } from './boundaries.js';
@@ -26,12 +28,11 @@ import {
   bridgeSurfaceHeight,
   bridgeWeight,
   onBridgeRoadway,
-  normalFromHeight,
   waterSurfaceY,
   START_X,
   START_Z,
 } from './terrain.js';
-import { getGroundHeight, getTerrainHeight, getTerrainNormal, loadTerrainCache } from './terrain-surface.js';
+import { getGroundHeight, getTerrainHeight, loadTerrainCache } from './terrain-surface.js';
 
 // Task 12: groundHeight() now plunges to a riverbed 4m under the water surface
 // (see the gorge-floor comment where this is used, in animate()). Clamp it so
@@ -43,6 +44,119 @@ import { getGroundHeight, getTerrainHeight, getTerrainNormal, loadTerrainCache }
 // water surface — driving on air — and 11.5m BELOW the western one.
 function clampedGroundHeight(x, z) {
   return Math.max(getGroundHeight(x, z), waterSurfaceY(x) - 1);
+}
+
+// --- Four-point wheel contact & suspension (task 29) ---
+//
+// Replaces the old single-centre-point height/normal sample: a car this size
+// (4.6m x 1.84m) needs the ground under each wheel, not just under its middle,
+// or it floats and sinks over anything but a flat plane.
+
+// Wheel contact offsets in car-local space (metres), forward is -Z. Fallback
+// for the placeholder box car; the real GTO's measured offsets are read from
+// car.userData.wheelOffsets once upgradeCarModel() has sorted and recorded
+// them (see car.js).
+const WHEEL_OFFSETS = [
+  { name: 'FL', x: -0.78, z: -1.30 },
+  { name: 'FR', x:  0.78, z: -1.30 },
+  { name: 'RL', x: -0.78, z:  1.28 },
+  { name: 'RR', x:  0.78, z:  1.28 },
+];
+
+// Reused scratch objects — this runs every frame, so nothing here allocates.
+const _wheelWorld = WHEEL_OFFSETS.map(() => new THREE.Vector3());
+const _contactY = new Float32Array(4);
+const _UP = new THREE.Vector3(0, 1, 0);
+const _FWD_AXIS = new THREE.Vector3(0, 0, 1);   // car looks down -Z
+const _LAT_AXIS = new THREE.Vector3(1, 0, 0);
+const _q = new THREE.Quaternion();
+
+function wheelOffsetsFor(car) {
+  return car.userData.wheelOffsets ?? WHEEL_OFFSETS;
+}
+
+/**
+ * Sample the drivable surface under each wheel and fit a plane to the four
+ * contact points, in the car's own local frame. Returns the body centre
+ * height and the two local-frame slopes.
+ *
+ * Wheel XZ is computed from HEADING ONLY: pitch and roll shift a contact
+ * patch horizontally by a couple of centimetres, far below the terrain's
+ * feature scale, so ignoring them removes the circular dependency (body
+ * attitude depends on wheel height, wheel position depends on body attitude)
+ * for free — no iteration, no previous-frame state.
+ */
+function sampleWheelContacts(car, heightFn) {
+  const offsets = wheelOffsetsFor(car);
+  const heading = car.userData.heading ?? 0;
+  const s = Math.sin(heading);
+  const c = Math.cos(heading);
+
+  for (let i = 0; i < 4; i++) {
+    const o = offsets[i];
+    // Rotate the local offset by heading about Y — THREE's standard Y-axis
+    // rotation (x' = x*c + z*s, z' = -x*s + z*c), the same one headingQuat
+    // applies to rightVec/localOffset elsewhere in this file. Verified
+    // against fwd = (-sin(h), 0, -cos(h)): a purely-forward local offset
+    // (0, -1) rotates to (-sin h, -cos h), matching fwd exactly.
+    const wx = car.position.x + o.x * c + o.z * s;
+    const wz = car.position.z - o.x * s + o.z * c;
+    _wheelWorld[i].set(wx, 0, wz);
+    _contactY[i] = heightFn(wx, wz);
+  }
+
+  // Plane fit. With four points at the corners of a rectangle, the
+  // least-squares plane has a closed form: the centre is the mean, and the
+  // two gradients are the mean differences across each axis. Much cheaper
+  // and more stable than a general SVD fit, and exact for a rectangle.
+  const meanY = (_contactY[0] + _contactY[1] + _contactY[2] + _contactY[3]) * 0.25;
+
+  const halfTrack = offsets[1].x;                             // FR's x
+  const halfBase = (offsets[2].z - offsets[0].z) * 0.5;        // RL.z - FL.z
+
+  // Height gradient across the track (right minus left) and along the
+  // wheelbase (rear minus front), in metres per metre — exactly the roll and
+  // pitch needed, in the car's own local frame, no basis conversion.
+  const dRight = ((_contactY[1] + _contactY[3]) - (_contactY[0] + _contactY[2])) * 0.5
+                 / (2 * halfTrack);
+  const dRear = ((_contactY[2] + _contactY[3]) - (_contactY[0] + _contactY[1])) * 0.5
+                / (2 * halfBase);
+
+  return { meanY, dRight, dRear };
+}
+
+// Suspension travel limits (metres). A GTO has roughly 90mm of usable travel
+// each way before it looks wrong; keep the visual well inside that.
+const TRAVEL_UP = 0.075;
+const TRAVEL_DOWN = 0.065;
+
+/**
+ * Offset each wheel pivot vertically by the difference between its own
+ * contact height and the fitted body plane, so wheels stay planted over
+ * bumps instead of following a rigid body. Call after sampleWheelContacts()
+ * so _contactY still holds this frame's per-wheel heights.
+ */
+function updateWheelTravel(car, sm) {
+  const wheels = car.userData.wheels;
+  if (!wheels || wheels.length !== 4) return;
+  const offsets = wheelOffsetsFor(car);
+
+  // Record rest positions on the first call (or after a model swap resets
+  // wheelRestY — see upgradeCarModel).
+  if (!car.userData.wheelRestY) {
+    car.userData.wheelRestY = wheels.map((w) => w.position.y);
+  }
+  const restY = car.userData.wheelRestY;
+
+  for (let i = 0; i < 4; i++) {
+    const o = offsets[i];
+    // Where the fitted plane sits under this wheel, vs where the ground
+    // actually is.
+    const planeY = sm.y + sm.right * o.x + sm.rear * o.z;
+    const delta = _contactY[i] - planeY;
+    const travel = Math.max(-TRAVEL_DOWN, Math.min(TRAVEL_UP, delta));
+    wheels[i].position.y = restY[i] + travel;
+  }
 }
 
 const CONTAIN_SOFT = 26;
@@ -65,21 +179,29 @@ function applyCorridorContainment(car, dt) {
   car.position.z -= hit.normalZ * direction * amount;
 
   if (hit.style.collide === 'hard') {
-    const heading = car.userData.heading ?? 0;
     const outwardX = hit.normalX * direction;
     const outwardZ = hit.normalZ * direction;
-    const velocityHeading = car.userData.velHeading ?? heading;
-    const velocityX = -Math.sin(velocityHeading) * car.userData.speed;
-    const velocityZ = -Math.cos(velocityHeading) * car.userData.speed;
-    const outwardSpeed = velocityX * outwardX + velocityZ * outwardZ;
-    if (outwardSpeed > 0) {
-      const dampedX = velocityX - outwardX * outwardSpeed * 0.75;
-      const dampedZ = velocityZ - outwardZ * outwardSpeed * 0.75;
-      car.userData.speed = Math.sign(car.userData.speed) * Math.hypot(dampedX, dampedZ);
-      car.userData.velHeading = Math.atan2(-dampedX, -dampedZ);
-      if ((car.userData.scrapeCooldown ?? 0) <= 0) {
-        tireEffects.scrape(car.position);
-        car.userData.scrapeCooldown = 0.18;
+    // Damps the car's real velocity vector directly (rather than
+    // reconstructing one from scalar speed+heading each call, which lost
+    // precision whenever heading and velHeading disagreed by ~±90°) so
+    // controls.js's next physics tick picks up the damped momentum as-is.
+    const veh = car.userData.vehicle;
+    if (veh) {
+      const outwardSpeed = veh.vx * outwardX + veh.vz * outwardZ;
+      if (outwardSpeed > 0) {
+        veh.vx -= outwardX * outwardSpeed * 0.75;
+        veh.vz -= outwardZ * outwardSpeed * 0.75;
+        // Re-derive the compat fields immediately for same-frame consumers
+        // (camera, HUD) — controls.js will derive them again next tick anyway.
+        const heading = car.userData.heading ?? 0;
+        const fwdX = -Math.sin(heading), fwdZ = -Math.cos(heading);
+        const forwardSpeed = veh.vx * fwdX + veh.vz * fwdZ;
+        car.userData.speed = Math.sign(forwardSpeed) * Math.hypot(veh.vx, veh.vz);
+        car.userData.velHeading = Math.atan2(-veh.vx, -veh.vz);
+        if ((car.userData.scrapeCooldown ?? 0) <= 0) {
+          tireEffects.scrape(car.position);
+          car.userData.scrapeCooldown = 0.18;
+        }
       }
     }
   }
@@ -243,9 +365,9 @@ const sky = createSky(scene);
 setCloudShadowTexture(sky.cloudTex);
 await loadTerrainCache();
 const environment = createEnvironment(scene);
-const water = createWater(scene);
+const water = createWater(scene, renderer);
 const birds = createBirds(scene); // a few silhouettes circling over the valley
-const roads = buildRoads(scene); // road network baked from design/roads.svg
+const roads = buildRoads(scene, renderer); // road network baked from design/roads.svg
 const perfParams = new URLSearchParams(window.location.search);
 const corridorsDisabled = import.meta.env.DEV && perfParams.has('noCorridors');
 if (corridorsDisabled) {
@@ -267,6 +389,7 @@ car.userData.speed = 0;
 // Sit on the tarmac at the start point (model bottom is 0.5 below the group).
 car.position.set(START_X, getTerrainHeight(START_X, START_Z) - GROUND_BASE + ROAD_LIFT, START_Z);
 scene.add(car);
+if (import.meta.env.DEV) window.__debugCar = car; // temporary verification hook, remove before ship
 
 // Open on the inspo composition: camera low, tight off the rear-right quarter.
 // Offset scaled 1.3x to match the narrower 50deg FOV (was tuned for 65deg).
@@ -294,11 +417,15 @@ if (import.meta.env.DEV) {
 // --- Controls ---
 const controls = new DrivingControls();
 
+// Free-fly inspection camera (Z to toggle) — see flycam.js.
+const flyCam = createFlyCam({ camera, domElement: renderer.domElement });
+
 // --- Location overlays ---
 // Coordinate readout (bottom-left) plus the full-screen world map it opens.
 // Neither depends on the font load, so both are up from the first frame.
 const fullMap = createFullMap();
 const hud = createHud({ onToggleMap: () => fullMap.toggle() });
+const cluster = createCluster();
 
 // --- Load font and create 3D text ---
 let domainTextObj = null;
@@ -475,6 +602,10 @@ function animate() {
   const dt = clock.getDelta();
   elapsed += dt;
 
+  // While free-flying, the car simply doesn't get these calls — every field
+  // it would touch (position, quaternion, userData.*) stays exactly as last
+  // written, which is the entire freeze mechanism.
+  if (!flyCam.isActive()) {
   controls.update(car, dt);
   applyCorridorContainment(car, dt);
 
@@ -512,54 +643,97 @@ function animate() {
     }
     car.userData.onDeck = onDeck;
 
-    // Use the same clamped function for the normal as for the height itself,
-    // so the car's banking matches the flat "water floor" it's resting on
-    // rather than the (much steeper) unclamped riverbed underneath it.
+    // Use the same clamped function for the ground layer as before, so the
+    // car's suspension rests on the flat "water floor" rather than the (much
+    // steeper) unclamped riverbed underneath it.
     const heightFn = onDeck ? bridgeSurfaceHeight : clampedGroundHeight;
-    const surfaceY = onDeck ? deckY : gY;
+
+    // Four-point contact: sample the surface under each wheel (heading-only
+    // XZ, see sampleWheelContacts) and fit a plane, instead of one sample at
+    // the car's centre.
+    const contacts = sampleWheelContacts(car, heightFn);
+
+    // Height lags the contact plane a little on purpose — it reads as the
+    // body's inertia/suspension give when the ground falls away (cresting a
+    // rise, dropping into a dip), which feels better than an instant snap.
+    // Two safeguards on that lag, both learned from testing:
+    //  1. A first-order filter's steady-state lag is (rate of change)/(filter
+    //     rate), and the target's rate of change is speed*slope — at 44 m/s
+    //     on a 30% grade that's ~13 m/s, so even a "gentle" rate of 8 floats
+    //     the body ~1.5m above the road. That reads as broken, not soft, so
+    //     the float is capped at MAX_FLOAT regardless of speed/slope.
+    //  2. The lag must never point the other way (body below the true
+    //     ground) — climbing a rise under power did exactly that before this
+    //     was added, visibly burying the car. So the result is clamped to
+    //     [contacts.meanY, contacts.meanY + MAX_FLOAT]: it may hover above
+    //     the road, never sink through it.
+    const SUSP_RATE_Y = 8;
+    const SUSP_RATE_ATT = 9;
+    const MAX_FLOAT = 0.12; // metres — keep well inside the wheels' own travel range
+    const kY = Math.min(1, dt * SUSP_RATE_Y);
+    const kAtt = Math.min(1, dt * SUSP_RATE_ATT);
+
+    let sm = car.userData.susp;
+    if (!sm || sm.wheelOffsets !== car.userData.wheelOffsets) {
+      // First frame, or the model just swapped in with different wheel
+      // geometry (see upgradeCarModel) — snap straight to this frame's
+      // contacts instead of easing in from stale/placeholder numbers.
+      sm = { y: contacts.meanY, right: contacts.dRight, rear: contacts.dRear, wheelOffsets: car.userData.wheelOffsets };
+      car.userData.susp = sm;
+    }
+    sm.y += (contacts.meanY - sm.y) * kY;
+    sm.y = Math.min(Math.max(sm.y, contacts.meanY), contacts.meanY + MAX_FLOAT);
+    sm.right += (contacts.dRight - sm.right) * kAtt;
+    sm.rear  += (contacts.dRear  - sm.rear)  * kAtt;
 
     // Model bottom sits 0.5 below the car group (that's -GROUND_BASE), and the
     // tarmac rides ROAD_LIFT above the contour — add both so the rubber rests on
     // top of the road rather than sinking into it.
-    car.position.y = surfaceY - GROUND_BASE + ROAD_LIFT;
+    car.position.y = sm.y - GROUND_BASE + ROAD_LIFT;
 
+    // Yaw first, then terrain-measured roll and pitch about the car's own
+    // axes, then the input-driven lean/squat on top. Order matters: the
+    // terrain attitude is where the car IS, the input attitude is how the
+    // body reacts.
     const heading = car.userData.heading ?? 0;
-    const normal = onDeck
-      ? normalFromHeight(heightFn, gx, gz)
-      : getTerrainNormal(gx, gz);
+    car.quaternion.setFromAxisAngle(_UP, heading);
 
-    // Flat heading direction, projected onto the terrain plane.
-    const fwd = new THREE.Vector3(-Math.sin(heading), 0, -Math.cos(heading));
-    fwd.addScaledVector(normal, -fwd.dot(normal)).normalize();
+    // Roll and pitch about the car's own (already-yawed) axes. Signs checked
+    // against ground truth, not just eyeballed: teleporting onto a real slope
+    // and transforming local nose/tail/left/right points through the
+    // resulting quaternion showed the naive -atan(dRight)/+atan(dRear) (as
+    // given in task 29's Part C) puts the UPHILL/higher side and the nose
+    // LOWER, not higher — backwards, and the cause of a sustained "wheelie"
+    // regression. Both signs are flipped from that starting point.
+    const terrainRoll  =  Math.atan(sm.right);
+    const terrainPitch = -Math.atan(sm.rear);
 
-    const zAxis = fwd.clone().negate();   // object looks down -Z
-    const xAxis = new THREE.Vector3().crossVectors(normal, zAxis).normalize();
-    const basis = new THREE.Matrix4().makeBasis(xAxis, normal, zAxis);
-    car.quaternion.setFromRotationMatrix(basis);
+    car.quaternion.multiply(_q.setFromAxisAngle(_FWD_AXIS, terrainRoll));
+    car.quaternion.multiply(_q.setFromAxisAngle(_LAT_AXIS, terrainPitch));
 
-    // Roll in the turn lean about the car's local forward axis, and pitch in
-    // the accel squat / brake dive about its local lateral axis.
+    // Input-driven body reaction (turn lean, accel squat / brake dive),
+    // layered on top of the terrain attitude, unchanged from before.
     const lean = car.userData.lean ?? 0;
-    if (lean) {
-      car.quaternion.multiply(
-        new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), lean)
-      );
-    }
-    const pitch = car.userData.pitch ?? 0;
-    if (pitch) {
-      car.quaternion.multiply(
-        new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), pitch)
-      );
-    }
+    if (lean) car.quaternion.multiply(_q.setFromAxisAngle(_FWD_AXIS, lean));
+    const pitchIn = car.userData.pitch ?? 0;
+    if (pitchIn) car.quaternion.multiply(_q.setFromAxisAngle(_LAT_AXIS, pitchIn));
+
+    // Visible suspension travel: move each wheel in its arch toward its own
+    // contact height relative to the fitted body plane.
+    updateWheelTravel(car, sm);
   }
+  } // !flyCam.isActive()
 
   tireEffects.update(dt, car);
   water.update(dt);
   birds.update(dt);
   sky.update(dt, camera);
   updateCloudShadows(dt);
-  environment.update(car.position); // keep the near-field grass ring with us
-  roads.update(car.position); // show only the street lamps near the car
+  // World detail streams around the fly camera while flying (so it loads in
+  // wherever you go), and around the frozen car otherwise.
+  const streamAnchor = flyCam.isActive() ? flyCam.getPosition() : car.position;
+  environment.update(streamAnchor); // keep the near-field grass ring with us
+  roads.update(streamAnchor); // show only the street lamps near the car
 
   // Keep the sun (and its shadow frustum) travelling with the car so shadows
   // are cast wherever we drive across the big map — direction stays fixed.
@@ -568,12 +742,12 @@ function animate() {
 
   // Speed-based camera pull-in: faster = closer
   const absSpeed = Math.abs(car.userData.speed ?? 0);
-  const maxSpeed = 44.4; // 160 km/h
   const pullInAmount = 4.5; // how many units closer at full speed
-  const targetDist = camDistance - (absSpeed / maxSpeed) * pullInAmount;
+  const targetDist = camDistance - (absSpeed / TOP_SPEED_MPS) * pullInAmount;
   currentDynamicDistance += (targetDist - currentDynamicDistance) * Math.min(1, 4 * dt);
 
   hud.update(car);
+  cluster.update(car, dt);
   if (fullMap.isOpen()) fullMap.update(car);
 
   if (ready) {
@@ -582,6 +756,9 @@ function animate() {
   }
 
   // --- Camera orbit logic ---
+  // Skipped entirely while flying so orbitYaw/orbitPitch/camDistance stay
+  // exactly as they were, for a seamless return to the chase cam.
+  if (!flyCam.isActive()) {
 
   // If driving and mouse has been idle → drift orbit back to behind-car
   if (controls.isDriving()) {
@@ -644,7 +821,13 @@ function animate() {
     car.position.z + rightVec.z * lookSide,
   );
 
-  // Dev free-camera override (tp.cam(...)) wins over the chase rig above.
+  } // !flyCam.isActive()
+
+  // Free-fly camera (Z to toggle) takes over from the chase rig above.
+  flyCam.update(dt);
+  flyCam._applyCamera(camera);
+
+  // Dev free-camera override (tp.cam(...)) still wins over both, unchanged.
   debugTp?._applyCamera(camera);
 
   if (import.meta.env.DEV) renderer.info.reset();

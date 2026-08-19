@@ -57,9 +57,10 @@ const SHADOW_THRESHOLD = 0.39;
 // from 0.24 so the edges are visibly softer, not crisp cutouts.
 const SHADOW_SOFTNESS = 0.32;
 // Drift speed and direction — MUST match the sky's uWind and the mid deck's
-// drift (1.6 * 0.004 = 0.0064), or the shadows will slide the wrong way
-// relative to the clouds.
-const SHADOW_DRIFT = 0.0064;
+// drift, or the shadows will slide the wrong way relative to the clouds that
+// cast them. Derived as DECKS[1].drift * 0.004 * MOTION_SCALE
+// = 1.6 * 0.004 * 0.1. If skybox.js's MOTION_SCALE changes, change this too.
+const SHADOW_DRIFT = 0.00064;
 // Anisotropic stretch along the wind axis, matching the sky's mid deck
 // (skybox.js DECKS[1].stretch = 2.1) so the ground patches elongate along
 // the same axis as the cloud streets overhead — "same weather", not just

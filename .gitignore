@@ -1,5 +1,6 @@
 node_modules
 dist
 
-# Generated at build time by scripts/bake-roads.mjs — edit design/roads.svg instead
+# Generated at build time by scripts/bake-roads.mjs — edit src/roads.source.js
+# instead. (design/roads.svg is retired; see the header of src/roads.source.js.)
 src/roads.data.json

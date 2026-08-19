@@ -19,9 +19,10 @@ import { createSunTexture, createCloudNoiseTexture } from './textures.js';
 export const SUN_POSITION = new THREE.Vector3(430, 130, -880);
 
 // Single source of truth for the dome's azimuth-varying horizon/mid colours
-// and its zenith. Shared with scene.fog (main.js) and createSkyEnvMap
-// (textures.js, for the river's reflection) so nothing can drift out of sync —
-// no literal sky colour should appear anywhere else in the codebase.
+// and its zenith. Shared with scene.fog (main.js) and getSkyEnvMap
+// (skyenv.js — the one shared reflection map for the car, river, and city
+// glass, task 28) so nothing can drift out of sync — no literal sky colour
+// should appear anywhere else in the codebase.
 export const HORIZON_WARM = new THREE.Color(0xff9440); // toward the sun: burning
 export const HORIZON_COOL = new THREE.Color(0x6f7a92); // away: cool desaturated grey-blue
 export const MID_WARM     = new THREE.Color(0x8a6a68); // warm grey-mauve
@@ -66,6 +67,24 @@ export const SUN_DIR_XZ = new THREE.Vector2(SUN_POSITION.x, SUN_POSITION.z).norm
  * of a texture unit per 1000m for the mid/high decks, ~0.13 for scud) rather
  * than racing the decks across the sky.
  */
+
+/**
+ * Global multiplier on ALL cloud motion — both each deck's `drift` along the
+ * wind and the rate its warp field evolves (the morph). Scaling the two
+ * together keeps their ratio, so shapes still morph as they travel rather than
+ * sliding rigidly; scaling only the drift would give clouds that sit still but
+ * boil.
+ *
+ * Cloud movement that is plainly visible over a ten-second look reads as
+ * time-lapse rather than weather, so this is deliberately far slower than
+ * feels right while tuning.
+ *
+ * NOTE: src/cloudshadow.js's SHADOW_DRIFT is derived from the mid deck's rate
+ * (drift 1.6 * 0.004 * MOTION_SCALE). If you change this, change that in step
+ * or the ground shadows will slide relative to the clouds casting them.
+ */
+const MOTION_SCALE = 0.1;
+
 const DECKS = [
   { // High cirrus — thin, bright, streaky filaments high overhead.
     name: 'cirrus',
@@ -162,11 +181,11 @@ function deckGLSL(d, i) {
         p *= ${d.scale.toFixed(4)};
         // Drift: the deck slides with the wind, and its warp field evolves at a
         // different rate so shapes MORPH rather than translating rigidly.
-        vec2 pd = p + uWind * uTime * ${(d.drift * 0.004).toFixed(5)};
+        vec2 pd = p + uWind * uTime * ${(d.drift * 0.004 * MOTION_SCALE).toFixed(7)};
 
         // Domain warp — one sample, two channels used as a 2D offset vector.
         // This is what turns noise into cloud shapes.
-        vec4 w = texture2D(cloudTex, pd * 0.31 + uTime * 0.0012 + vec2(0.11, 0.63));
+        vec4 w = texture2D(cloudTex, pd * 0.31 + uTime * ${(0.0012 * MOTION_SCALE).toFixed(7)} + vec2(0.11, 0.63));
         vec2 warp = (vec2(w.b, w.a) - 0.5) * ${d.warp.toFixed(3)} * detailFade * zenithFade;
         vec2 q = pd + warp;
 
