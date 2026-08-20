@@ -51,7 +51,10 @@ export function createFlyCam({ camera, domElement }) {
 
   function onKeyDown(e) {
     if (e.repeat || e.target instanceof HTMLInputElement) return;
-    if (e.code === 'KeyZ') {
+    // Modifier guard: without it, Ctrl+Z/Ctrl+Shift+Z (the terrain editor's
+    // undo/redo, task 37) also matches e.code === 'KeyZ' and silently drops
+    // pointer lock out from under the editor mid-undo.
+    if (e.code === 'KeyZ' && !e.ctrlKey && !e.metaKey && !e.altKey) {
       if (!active) {
         domElement.requestPointerLock();
       } else {

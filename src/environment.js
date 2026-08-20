@@ -127,6 +127,8 @@ export function createEnvironment(scene) {
     // Task 37: the sculpt tools mutate tile data in terrain-surface.js's
     // cache directly, then call this to rebuild just the affected meshes.
     rebuildTerrainTiles: (lod0Keys, lod1Keys) => terrain.rebuildTiles(lod0Keys, lod1Keys),
+    rebuildCitySlab: () => terrain.rebuildCitySlab(),
+    getCityFootprint: () => terrain.getCityFootprint(),
     toggleParcelPreview() {
       if (parcelPreview) {
         parcelPreview.visible = !parcelPreview.visible;
@@ -346,7 +348,9 @@ function createTerrain(group) {
   });
   applyCloudShadow(cityMat);
   const citySegments = CITY_SIZE / 4;
-  group.add(displacedGround(CITY_SIZE, citySegments, cityMat, GROUND_Y + 0.04, CITY_CENTRE));
+  const buildCitySlab = () => displacedGround(CITY_SIZE, citySegments, cityMat, GROUND_Y + 0.04, CITY_CENTRE);
+  let citySlabMesh = buildCitySlab();
+  group.add(citySlabMesh);
 
   console.timeEnd('createTerrain');
   return {
@@ -354,6 +358,25 @@ function createTerrain(group) {
     // No-op on the analytic fallback mesh (pre-task-36 / cache load failure):
     // there's nothing addressable to rebuild, editing isn't possible there.
     rebuildTiles: (lod0Keys, lod1Keys) => terrainState.rebuildTiles?.(lod0Keys, lod1Keys),
+    // Task 37: the town slab is a second, independent mesh sampling
+    // getTerrainHeight once at load — it isn't one of the LOD0/LOD1 tiles
+    // rebuildTiles() above knows about, so a sculpt under the town would
+    // otherwise leave it floating at its stale pre-edit height. Full rebuild
+    // rather than a partial one: it's a single coarse mesh (4m segments), so
+    // redoing the whole thing is cheap next to the cost of tracking which
+    // corner of it a stroke touched.
+    rebuildCitySlab() {
+      citySlabMesh.geometry.dispose();
+      group.remove(citySlabMesh);
+      citySlabMesh = buildCitySlab();
+      group.add(citySlabMesh);
+    },
+    getCityFootprint: () => ({
+      minX: CITY_CENTRE[0] - CITY_SIZE / 2,
+      maxX: CITY_CENTRE[0] + CITY_SIZE / 2,
+      minZ: CITY_CENTRE[1] - CITY_SIZE / 2,
+      maxZ: CITY_CENTRE[1] + CITY_SIZE / 2,
+    }),
     async reload() {
       if (!await reloadTerrainCache()) return false;
       if (fallbackMesh) {

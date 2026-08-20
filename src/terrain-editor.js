@@ -103,6 +103,19 @@ export function installTerrainEditor({ camera, renderer, scene, car, environment
   const domElement = renderer.domElement;
   const geom0 = levelGeom(0);
   const geom1 = levelGeom(1);
+  const cityFootprint = environment.getCityFootprint?.();
+
+  // The town slab (environment.js) is a second mesh, much larger and coarser
+  // than one LOD0/LOD1 tile, that isn't covered by rebuildTerrainTiles() —
+  // see rebuildCitySlab's own comment. Rebuilding it is cheap once, but not
+  // cheap enough to do every frame of a held drag, so it only happens when a
+  // stroke settles (mouseup, undo, redo), and only if the stroke could have
+  // touched the town footprint at all.
+  function circleTouchesCity(cx, cz, r) {
+    if (!cityFootprint) return false;
+    return cx + r >= cityFootprint.minX && cx - r <= cityFootprint.maxX &&
+      cz + r >= cityFootprint.minZ && cz - r <= cityFootprint.maxZ;
+  }
 
   let editorActive = false;
   let tool = 'raise-lower';
@@ -120,12 +133,13 @@ export function installTerrainEditor({ camera, renderer, scene, car, environment
   const style = document.createElement('style');
   style.textContent = `
     #terrain-editor-palette {
-      position: fixed; top: 12px; right: 12px; z-index: 1000;
-      display: none; min-width: 220px;
+      position: fixed; top: 44px; right: 12px; z-index: 1000;
+      display: none; width: 240px;
       font: 12px/1.5 'Consolas', monospace; color: #e8f5e8;
       background: rgba(10, 20, 12, 0.72); border: 1px solid rgba(140, 255, 140, 0.35);
       border-radius: 6px; padding: 10px 12px; pointer-events: none;
     }
+    #terrain-editor-palette .hint { white-space: normal; }
     #terrain-editor-palette .row { display: flex; justify-content: space-between; }
     #terrain-editor-palette .tool { color: #baffba; font-weight: bold; }
     #terrain-editor-palette .dirty { color: #ffd166; }
@@ -279,12 +293,14 @@ export function installTerrainEditor({ camera, renderer, scene, car, environment
       log: new Map(), // "lod:gi:gj" -> raw value before this stroke touched it
       touchedLod0: new Set(),
       touchedLod1: new Set(),
+      touchedCity: false,
     };
   }
 
   function applyStroke(dt) {
     if (!stroke || !cursor) return;
     const { step } = geom0;
+    if (!stroke.touchedCity && circleTouchesCity(cursor.x, cursor.z, radius)) stroke.touchedCity = true;
     forEachAffected(cursor.x, cursor.z, radius, (gi, gj, x, z, dist) => {
       const raw = readRaw(0, gi, gj, geom0);
       if (raw === null) return;
@@ -339,6 +355,7 @@ export function installTerrainEditor({ camera, renderer, scene, car, environment
       if (undoStack.length > UNDO_LIMIT) undoStack.shift();
       redoStack.length = 0;
     }
+    if (stroke.touchedCity) environment.rebuildCitySlab?.();
     stroke = null;
     renderPalette();
   }
@@ -366,6 +383,10 @@ export function installTerrainEditor({ camera, renderer, scene, car, environment
       }
     }
     rebuildAndRenormal(touchedLod0, touchedLod1);
+    // Undo/redo are one-off user actions, not a per-frame drag, so there's no
+    // need for the footprint check applyStroke() uses — just always refresh
+    // the slab; it's cheap next to how rarely this runs.
+    environment.rebuildCitySlab?.();
   }
 
   function undo() {
