@@ -8,6 +8,7 @@
     "contours": "node scripts/bake-contours.mjs",
     "bake:bridge": "node scripts/bake-bridge.mjs",
     "bake:terrain": "node scripts/bake-terrain.mjs",
+    "bake:surface": "node scripts/bake-surface.mjs",
     "check-gradient": "node scripts/check-gradient.mjs",
     "check-gradient:cached": "node scripts/check-gradient-cached.mjs",
     "check:roads": "node scripts/bake-roads.mjs && node scripts/render-roads.mjs && node scripts/check-gradient.mjs",

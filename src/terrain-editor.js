@@ -15,14 +15,22 @@
  * cursor to click it with. Every control is keyboard/wheel:
  *
  *   F2            enter/exit editor mode
- *   1 / 2 / 3 / 4 select tool: Raise-Lower / Flatten / Smooth / Ramp
- *   LMB (hold)    apply the tool (Raise-Lower: raises)
- *   RMB (hold)    Raise-Lower only: lowers instead of raising
- *   wheel         brush radius
- *   shift+wheel   brush strength
- *   Ctrl+S        save dirty tiles to disk
- *   Ctrl+Z        undo last stroke
+ *   1 / 2 / 3 / 4 select terrain tool: Raise-Lower / Flatten / Smooth / Ramp
+ *   5             select the surface paint brush (task 39)
+ *   [ / ]         paint tool only: cycle the brush material
+ *   LMB (hold)    apply the tool (Raise-Lower: raises; paint: brushes the
+ *                 selected material)
+ *   RMB (hold)    Raise-Lower: lowers instead of raising. Paint: brushes
+ *                 `grass` instead — a quick "erase to default" gesture.
+ *   wheel         brush radius (shared by every tool)
+ *   shift+wheel   terrain tools: strength. Paint: flow (how fast repeated
+ *                 passes reach full coverage).
+ *   alt+wheel     paint tool only: hardness (this stroke's own edge falloff,
+ *                 separate from the material's edgeHardness in the palette)
+ *   Ctrl+S        save dirty tiles to disk (terrain and paint)
+ *   Ctrl+Z        undo last stroke (of whichever tool is currently active)
  *   Ctrl+Shift+Z  redo
+ *   P             toggle surface paint debug overlay (task 38 Part F)
  *   Z or Escape   exit (via the shared fly-cam pointer-lock toggle)
  */
 import * as THREE from 'three';
@@ -34,25 +42,69 @@ import {
   dequantizeHeight,
   quantizeHeight,
 } from './terrain-surface.js';
+import {
+  getSurfaceBounds,
+  getSurfaceTileSize,
+  getSurfaceTexels,
+  getSurfaceCounts,
+  getSurfaceTileByIndex,
+  materialiseSurfaceTile,
+  applySurfaceTexel,
+  restoreSurfaceTexel,
+} from './surface-tiles.js';
+import { SURFACE_MATERIALS, BRUSHABLE_MATERIAL_INDICES, DEFAULT_MATERIAL_INDEX } from './surface-palette.js';
 
 // ⚠️ Unverified — tuned by feel while writing this, not by using the tool in
 // the browser. Task 37 Part B calls this out explicitly: screenshot before
 // and after a stroke at these defaults and adjust before treating them as
 // final, the same way documentation/tasks placeholder numbers usually need to.
-const MIN_RADIUS = 5;
+// Radius range widened down to 2 m (from task 37's 5 m) so the paint brush's
+// "a 2 m gravel path is a real thing to want" (Part A) is reachable — the
+// two tools share one radius control/ring rather than each carrying its own.
+const MIN_RADIUS = 2;
 const MAX_RADIUS = 120;
 const DEFAULT_RADIUS = 25;
 const MIN_STRENGTH = 0.5;
 const MAX_STRENGTH = 15;
 const DEFAULT_STRENGTH = 4;
+// ⚠️ Unverified — every paint-tool number below is a guess, same as task 37's
+// own numbers above. Tune by painting and screenshotting, not by reading this.
+const MIN_HARDNESS = 0;
+const MAX_HARDNESS = 1;
+const DEFAULT_HARDNESS = 0.5;
+const MIN_FLOW = 0.2;
+const MAX_FLOW = 6;
+const DEFAULT_FLOW = 2.5;
 const UNDO_LIMIT = 50;
 const RING_SEGMENTS = 48;
 
-const TOOL_LABEL = { 'raise-lower': 'Raise / Lower', flatten: 'Flatten', smooth: 'Smooth', ramp: 'Ramp' };
+const TOOL_LABEL = { 'raise-lower': 'Raise / Lower', flatten: 'Flatten', smooth: 'Smooth', ramp: 'Ramp', paint: 'Paint' };
+const EMPTY_TILE_SET = new Set();
 
 function smoothstepFalloff(dist, radius) {
   const t = Math.max(0, Math.min(1, 1 - dist / radius));
   return t * t * (3 - 2 * t);
+}
+
+// The paint brush's own edge falloff (Part A's "hardness"), distinct from
+// smoothstepFalloff above (which the terrain tools use) and from a
+// material's `edgeHardness` in the palette (how sharply that material ever
+// meets another, applied by the bake/brush write, not here). hardness=0
+// behaves like smoothstepFalloff; hardness=1 sharpens the interior toward a
+// near-flat plateau with a steep drop at the very edge.
+//
+// `t` is 1 at the brush centre, 0 at its own edge — so the shaping exponent
+// has to go BELOW 1 as hardness rises (a fractional power pulls mid-range
+// values up toward 1, holding the plateau) rather than above it. Raising t to
+// a power >1 does the opposite: it pulls the whole curve down toward 0,
+// which shrinks the effective painted radius instead of hardening its edge —
+// that was a real bug here (reported: "hardness full" painted a visibly
+// smaller circle than the brush ring), not just an untuned number.
+function paintFalloff(dist, radius, hardness) {
+  const t = Math.max(0, Math.min(1, 1 - dist / radius));
+  if (t <= 0) return 0;
+  const shaped = Math.pow(t, 1 / (1 + hardness * 6));
+  return shaped * shaped * (3 - 2 * shaped);
 }
 
 // Maps one axis of a global sample index to every (tileIndex, localIndex)
@@ -121,13 +173,20 @@ export function installTerrainEditor({ camera, renderer, scene, car, environment
   let tool = 'raise-lower';
   let radius = DEFAULT_RADIUS;
   let strength = DEFAULT_STRENGTH;
+  let paintDebug = false; // task 38 Part F
+  let paintHardness = DEFAULT_HARDNESS; // task 39 Part A
+  let paintFlow = DEFAULT_FLOW;
+  let paintMaterialSlot = 0; // index into BRUSHABLE_MATERIAL_INDICES
 
   let cursor = null; // { x, y, z } — last raymarch hit, world space
   let stroke = null; // in-progress stroke state, see beginStroke()
   const dirtyLod0 = new Set(); // "tx,tz" — touched since last save
   const dirtyLod1 = new Set();
+  const dirtySurface = new Set(); // "tx,tz" surface paint tiles touched since last save
   const undoStack = [];
   const redoStack = [];
+  const paintUndoStack = [];
+  const paintRedoStack = [];
 
   // ── UI shell (read-only telemetry — see the module comment on why) ───────
   const style = document.createElement('style');
@@ -152,14 +211,42 @@ export function installTerrainEditor({ camera, renderer, scene, car, environment
   panel.id = 'terrain-editor-palette';
   document.body.appendChild(panel);
 
+  function paintReadout() {
+    if (!paintDebug) return '';
+    if (!cursor) return '<div class="row"><span>paint</span><span>—</span></div>';
+    let info = null;
+    try { info = environment.getSurfaceMaterialAt?.(cursor.x, cursor.z); } catch { info = null; }
+    if (!info) return '<div class="row"><span>paint</span><span>no data</span></div>';
+    const label = info.weight > 0.01 && info.keyA !== info.keyB
+      ? `${info.keyA}/${info.keyB} ${(info.weight * 100).toFixed(0)}%`
+      : info.keyA;
+    return `<div class="row"><span>paint tile ${info.tx},${info.tz}</span><span class="tool">${label}</span></div>`;
+  }
+
+  function currentPaintMaterial() {
+    return SURFACE_MATERIALS[BRUSHABLE_MATERIAL_INDICES[paintMaterialSlot]];
+  }
+
+  function toolParamsRow() {
+    if (tool === 'paint') {
+      return `
+      <div class="row"><span>material</span><span class="tool">${currentPaintMaterial().name}</span></div>
+      <div class="row"><span>hardness</span><span>${paintHardness.toFixed(2)}</span></div>
+      <div class="row"><span>flow</span><span>${paintFlow.toFixed(1)}</span></div>`;
+    }
+    return `<div class="row"><span>strength</span><span>${strength.toFixed(1)}</span></div>`;
+  }
+
   function renderPalette() {
-    const dirtyCount = dirtyLod0.size + dirtyLod1.size;
+    const dirtyCount = dirtyLod0.size + dirtyLod1.size + dirtySurface.size;
     panel.innerHTML = `
       <div class="row"><span>TERRAIN EDITOR</span><span class="tool">${TOOL_LABEL[tool]}</span></div>
       <div class="row"><span>radius</span><span>${radius.toFixed(0)} m</span></div>
-      <div class="row"><span>strength</span><span>${strength.toFixed(1)}</span></div>
+      ${toolParamsRow()}
       <div class="row"><span>unsaved</span><span class="${dirtyCount ? 'dirty' : 'clean'}">${dirtyCount ? `${dirtyCount} tile${dirtyCount === 1 ? '' : 's'}` : 'saved'}</span></div>
-      <div class="hint">1-4 tool · LMB/RMB apply · wheel radius · shift+wheel strength · Ctrl+S save · Ctrl+Z undo · F2 exit</div>
+      <div class="row"><span>paint overlay</span><span class="${paintDebug ? 'tool' : 'clean'}">${paintDebug ? 'ON' : 'off'}</span></div>
+      ${paintReadout()}
+      <div class="hint">1-4 terrain · 5 paint · [ ] material · LMB/RMB apply · wheel radius · shift+wheel strength/flow · alt+wheel hardness · P paint overlay · Ctrl+S save · Ctrl+Z undo · F2 exit</div>
     `;
   }
   renderPalette();
@@ -282,6 +369,73 @@ export function installTerrainEditor({ camera, renderer, scene, car, environment
     }
   }
 
+  // ── Surface paint (task 39) — texel-grained walk over the brush circle ────
+  // Mirrors forEachAffected above, one level deeper: paint tiles line up 1:1
+  // with LOD0 terrain tiles (same 425 m size, same -1700 origin — task 38
+  // Part A), but each holds a 512² texel grid of its own (0.83 m/texel)
+  // rather than one height sample per vertex, so a brush stroke first finds
+  // which tiles it overlaps, then which texels within each.
+  function forEachAffectedTexel(cx, cz, r, callback) {
+    const bounds = getSurfaceBounds();
+    const tileSize = getSurfaceTileSize();
+    const texels = getSurfaceTexels();
+    const { countX, countZ } = getSurfaceCounts();
+    const texelSize = tileSize / texels;
+    const txMin = Math.max(0, Math.floor((cx - r - bounds.minX) / tileSize));
+    const txMax = Math.min(countX - 1, Math.floor((cx + r - bounds.minX) / tileSize));
+    const tzMin = Math.max(0, Math.floor((cz - r - bounds.minZ) / tileSize));
+    const tzMax = Math.min(countZ - 1, Math.floor((cz + r - bounds.minZ) / tileSize));
+    for (let tz = tzMin; tz <= tzMax; tz++) {
+      for (let tx = txMin; tx <= txMax; tx++) {
+        // Materialise once per touched tile, not per texel (Part B's
+        // "materialised into real textures first" for a uniform tile a
+        // stroke crosses into) — cheap no-op if already materialised.
+        const tile = materialiseSurfaceTile(tx, tz);
+        const originX = bounds.minX + tx * tileSize;
+        const originZ = bounds.minZ + tz * tileSize;
+        const colMin = Math.max(0, Math.floor((cx - r - originX) / texelSize));
+        const colMax = Math.min(texels - 1, Math.floor((cx + r - originX) / texelSize));
+        const rowMin = Math.max(0, Math.floor((cz - r - originZ) / texelSize));
+        const rowMax = Math.min(texels - 1, Math.floor((cz + r - originZ) / texelSize));
+        for (let row = rowMin; row <= rowMax; row++) {
+          const z = originZ + (row + 0.5) * texelSize;
+          for (let col = colMin; col <= colMax; col++) {
+            const x = originX + (col + 0.5) * texelSize;
+            const dist = Math.hypot(x - cx, z - cz);
+            if (dist > r) continue;
+            callback(tx, tz, tile, col, row, dist);
+          }
+        }
+      }
+    }
+  }
+
+  function applyPaintStroke(dt) {
+    if (!stroke || !cursor) return;
+    const touchedTiles = new Set();
+    forEachAffectedTexel(cursor.x, cursor.z, radius, (tx, tz, tile, col, row, dist) => {
+      const fall = paintFalloff(dist, radius, paintHardness);
+      if (fall <= 0) return;
+      const c = Math.min(1, paintFlow * fall * dt);
+      if (c <= 0) return;
+      const prev = applySurfaceTexel(tile, col, row, stroke.material, c);
+      if (prev) {
+        const key = `${tx},${tz},${row},${col}`;
+        if (!stroke.paintLog.has(key)) stroke.paintLog.set(key, prev);
+        touchedTiles.add(`${tx},${tz}`);
+      }
+    });
+    for (const key of touchedTiles) {
+      dirtySurface.add(key);
+      stroke.touchedSurface.add(key);
+    }
+    // Paint only ever changes LOD0 tiles' vertex colour (paintTint) — LOD1
+    // and the stitches keep sourcing groundTint/parcel land-use (task 38
+    // Part D), so there is no coarse-mesh set to pass here.
+    if (touchedTiles.size) environment.rebuildTerrainTiles(touchedTiles, EMPTY_TILE_SET);
+    renderPalette();
+  }
+
   // ── Strokes ────────────────────────────────────────────────────────────
   function beginStroke(sign) {
     if (!cursor) return;
@@ -294,11 +448,16 @@ export function installTerrainEditor({ camera, renderer, scene, car, environment
       touchedLod0: new Set(),
       touchedLod1: new Set(),
       touchedCity: false,
+      // Paint-only fields — harmless no-ops for the terrain tools.
+      material: sign > 0 ? BRUSHABLE_MATERIAL_INDICES[paintMaterialSlot] : DEFAULT_MATERIAL_INDEX,
+      paintLog: new Map(), // "tx,tz,row,col" -> [idA, idB, weight, variation] before this stroke
+      touchedSurface: new Set(),
     };
   }
 
   function applyStroke(dt) {
     if (!stroke || !cursor) return;
+    if (tool === 'paint') { applyPaintStroke(dt); return; }
     const { step } = geom0;
     if (!stroke.touchedCity && circleTouchesCity(cursor.x, cursor.z, radius)) stroke.touchedCity = true;
     forEachAffected(cursor.x, cursor.z, radius, (gi, gj, x, z, dist) => {
@@ -355,6 +514,11 @@ export function installTerrainEditor({ camera, renderer, scene, car, environment
       if (undoStack.length > UNDO_LIMIT) undoStack.shift();
       redoStack.length = 0;
     }
+    if (stroke.paintLog.size) {
+      paintUndoStack.push(stroke.paintLog);
+      if (paintUndoStack.length > UNDO_LIMIT) paintUndoStack.shift();
+      paintRedoStack.length = 0;
+    }
     if (stroke.touchedCity) environment.rebuildCitySlab?.();
     stroke = null;
     renderPalette();
@@ -390,6 +554,7 @@ export function installTerrainEditor({ camera, renderer, scene, car, environment
   }
 
   function undo() {
+    if (tool === 'paint') { undoPaint(); return; }
     const log = undoStack.pop();
     if (!log) return;
     // Snapshot "after" values (current state) before restoring "before", so
@@ -405,21 +570,65 @@ export function installTerrainEditor({ camera, renderer, scene, car, environment
   }
 
   function redo() {
+    if (tool === 'paint') { redoPaint(); return; }
     const pairs = redoStack.pop();
     if (!pairs) return;
     undoStack.push(new Map([...pairs].map(([k, [before]]) => [k, before])));
     applyLog(pairs, false);
   }
 
+  // Paint undo/redo (task 39 Part C) — same "snapshot after, restore before"
+  // model as applyLog/undo/redo above, over (idA, idB, weight, variation)
+  // tuples instead of raw height samples. Kept as its own stack: Ctrl+Z
+  // undoes the last stroke of whichever tool is currently selected, rather
+  // than one global chronological stack across both tool families.
+  function applyPaintLog(log, useIndexZero) {
+    const touchedTiles = new Set();
+    for (const [key, pair] of log) {
+      const [tx, tz, row, col] = key.split(',').map(Number);
+      const tile = materialiseSurfaceTile(tx, tz);
+      restoreSurfaceTexel(tile, col, row, useIndexZero ? pair[0] : pair[1]);
+      touchedTiles.add(`${tx},${tz}`);
+      dirtySurface.add(`${tx},${tz}`);
+    }
+    if (touchedTiles.size) environment.rebuildTerrainTiles(touchedTiles, EMPTY_TILE_SET);
+    renderPalette();
+  }
+
+  function undoPaint() {
+    const log = paintUndoStack.pop();
+    if (!log) return;
+    const pairs = new Map();
+    for (const [key, before] of log) {
+      const [tx, tz, row, col] = key.split(',').map(Number);
+      const tile = materialiseSurfaceTile(tx, tz);
+      const p = (row * tile.texels + col) * 2;
+      pairs.set(key, [before, [tile.idData[p], tile.idData[p + 1], tile.blendData[p], tile.blendData[p + 1]]]);
+    }
+    paintRedoStack.push(pairs);
+    if (paintRedoStack.length > UNDO_LIMIT) paintRedoStack.shift();
+    applyPaintLog(pairs, true);
+  }
+
+  function redoPaint() {
+    const pairs = paintRedoStack.pop();
+    if (!pairs) return;
+    paintUndoStack.push(new Map([...pairs].map(([k, [before]]) => [k, before])));
+    applyPaintLog(pairs, false);
+  }
+
   // ── Save ───────────────────────────────────────────────────────────────
-  function tileToBase64(tile) {
-    const bytes = new Uint8Array(tile.values.buffer, tile.values.byteOffset, tile.values.byteLength);
+  function bytesToBase64(bytes) {
     let binary = '';
     for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
     return btoa(binary);
   }
 
-  async function save() {
+  function tileToBase64(tile) {
+    return bytesToBase64(new Uint8Array(tile.values.buffer, tile.values.byteOffset, tile.values.byteLength));
+  }
+
+  async function saveTerrainTiles() {
     const jobs = [];
     for (const key of dirtyLod0) {
       const [tx, tz] = key.split(',').map(Number);
@@ -429,7 +638,6 @@ export function installTerrainEditor({ camera, renderer, scene, car, environment
       const [tx, tz] = key.split(',').map(Number);
       jobs.push({ lod: 1, tx, tz, key, set: dirtyLod1 });
     }
-    if (!jobs.length) return;
     for (const job of jobs) {
       const tile = getTerrainTileByIndex(job.tx, job.tz, job.lod);
       if (!tile) continue;
@@ -446,6 +654,44 @@ export function installTerrainEditor({ camera, renderer, scene, car, environment
         console.error(`Terrain save failed for lod ${job.lod} tile ${job.tx},${job.tz}:`, error);
       }
     }
+  }
+
+  // Task 39 Part C. Whether a dirty tile is still genuinely painted or has
+  // been worked back to one uniform material — and therefore whether its
+  // PNGs should exist at all — is decided server-side from the bytes it
+  // receives (surface-save-plugin.mjs's scanUniform), not here: that keeps
+  // one source of truth for "does this tile need files" instead of the
+  // client and server each keeping their own opinion.
+  async function saveSurfaceTiles() {
+    for (const key of [...dirtySurface]) {
+      const [tx, tz] = key.split(',').map(Number);
+      const tile = getSurfaceTileByIndex(tx, tz);
+      if (!tile || tile.uniform) { dirtySurface.delete(key); continue; } // nothing was ever materialised
+      try {
+        const response = await fetch('/__surface/save', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            x: tx,
+            z: tz,
+            texels: tile.texels,
+            idBase64: bytesToBase64(tile.idData),
+            blendBase64: bytesToBase64(tile.blendData),
+          }),
+        });
+        const result = await response.json();
+        if (!result.ok) throw new Error(result.error);
+        dirtySurface.delete(key);
+      } catch (error) {
+        console.error(`Surface save failed for tile ${tx},${tz}:`, error);
+      }
+    }
+  }
+
+  async function save() {
+    if (!dirtyLod0.size && !dirtyLod1.size && !dirtySurface.size) return;
+    await saveTerrainTiles();
+    await saveSurfaceTiles();
     renderPalette();
   }
 
@@ -504,6 +750,22 @@ export function installTerrainEditor({ camera, renderer, scene, car, environment
       case 'Digit2': tool = 'flatten'; renderPalette(); break;
       case 'Digit3': tool = 'smooth'; renderPalette(); break;
       case 'Digit4': tool = 'ramp'; renderPalette(); break;
+      case 'Digit5': tool = 'paint'; renderPalette(); break;
+      case 'BracketLeft':
+        if (tool !== 'paint') break;
+        paintMaterialSlot = (paintMaterialSlot - 1 + BRUSHABLE_MATERIAL_INDICES.length) % BRUSHABLE_MATERIAL_INDICES.length;
+        renderPalette();
+        break;
+      case 'BracketRight':
+        if (tool !== 'paint') break;
+        paintMaterialSlot = (paintMaterialSlot + 1) % BRUSHABLE_MATERIAL_INDICES.length;
+        renderPalette();
+        break;
+      case 'KeyP':
+        paintDebug = !paintDebug;
+        environment.setSurfaceDebugOverlay?.(paintDebug);
+        renderPalette();
+        break;
     }
   }
 
@@ -521,7 +783,11 @@ export function installTerrainEditor({ camera, renderer, scene, car, environment
     if (!editorActive) return;
     e.preventDefault();
     const delta = Math.sign(e.deltaY);
-    if (e.shiftKey) {
+    if (tool === 'paint' && e.altKey) {
+      paintHardness = Math.max(MIN_HARDNESS, Math.min(MAX_HARDNESS, paintHardness - delta * 0.05));
+    } else if (tool === 'paint' && e.shiftKey) {
+      paintFlow = Math.max(MIN_FLOW, Math.min(MAX_FLOW, paintFlow - delta * 0.2));
+    } else if (e.shiftKey) {
       strength = Math.max(MIN_STRENGTH, Math.min(MAX_STRENGTH, strength - delta * 0.3));
     } else {
       radius = Math.max(MIN_RADIUS, Math.min(MAX_RADIUS, radius - delta * 3));
@@ -540,6 +806,7 @@ export function installTerrainEditor({ camera, renderer, scene, car, environment
     cursor = raymarchTerrain();
     updateRing();
     if (stroke) applyStroke(Math.min(dt, 0.1));
+    if (paintDebug) renderPalette(); // keeps the "under cursor" readout live as you look around
   }
 
   function isActive() { return editorActive; }

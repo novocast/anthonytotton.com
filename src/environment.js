@@ -22,6 +22,11 @@ import {
   reloadTerrainCache,
   dequantizeHeight,
 } from './terrain-surface.js';
+import {
+  reloadSurfaceCache,
+  getSurfaceInfoAt,
+  sampleSurfaceColour,
+} from './surface-tiles.js';
 import { composeAt } from './instancing.js';
 import { createBucketGrid } from './buckets.js';
 import { LOD } from './lod.js';
@@ -129,6 +134,10 @@ export function createEnvironment(scene) {
     rebuildTerrainTiles: (lod0Keys, lod1Keys) => terrain.rebuildTiles(lod0Keys, lod1Keys),
     rebuildCitySlab: () => terrain.rebuildCitySlab(),
     getCityFootprint: () => terrain.getCityFootprint(),
+    // Task 38 Part F — debug overlay: flat palette colours + tile borders in
+    // the shader, plus getSurfaceMaterialAt for the editor's readout panel.
+    setSurfaceDebugOverlay: (v) => terrain.setSurfaceDebugOverlay(v),
+    getSurfaceMaterialAt: (x, z) => getSurfaceInfoAt(x, z),
     toggleParcelPreview() {
       if (parcelPreview) {
         parcelPreview.visible = !parcelPreview.visible;
@@ -243,6 +252,23 @@ const _riverLush = new THREE.Color(0x3f6a30);
 // follow-up) — displacedGround's vertex loop needed that value anyway for
 // terrainDisplacement's channel carve, so it is passed through here instead
 // of this function calling riverDistance(x, z) again for the same point.
+// Task 38 Part D split: altitude straw / slope browning / river-margin
+// lushness are broad, automatic responses to the terrain's own shape —
+// nobody would hand-paint these across 3400m, and they should keep working
+// on newly sculpted ground without anyone repainting it. Factored out of
+// groundTint (below) so paintTint's LOD0 (paint) path can reuse the same
+// shading terms, while groundTint itself keeps working unchanged for the
+// analytic fallback, the town slab, and the coarse LOD1/stitch tiles (still
+// parcel-hash-shaded — see paintTint's comment for why paint sampling stops
+// at LOD0).
+// Each factor is pre-scaled by the max blend amount it was always lerped by.
+function shadeFactors(disp, hx, hz, rd) {
+  const alt = Math.max(0, Math.min(1, disp / RIDGE_HEIGHT)) * 0.55;
+  const slope = Math.min(1, Math.hypot(hx, hz) / 4) * 0.3;
+  const river = rd < 30 ? (1 - rd / 30) * 0.6 : 0;
+  return [alt, slope, river];
+}
+
 function groundTint(x, z, disp, hx, hz, rd, out = _tint) {
   const [i, j] = parcelAt(x, z);
   const use = landUseOf(i, j);
@@ -256,17 +282,47 @@ function groundTint(x, z, disp, hx, hz, rd, out = _tint) {
     out.lerp(_brown, 0.08 + tramline * 0.16);
   }
 
-  // Altitude: dry straw as the ground climbs toward the ridge top.
-  const alt = Math.max(0, Math.min(1, disp / RIDGE_HEIGHT));
-  out.lerp(_straw, alt * 0.55);
+  const [alt, slope, river] = shadeFactors(disp, hx, hz, rd);
+  out.lerp(_straw, alt);
+  out.lerp(_brown, slope);
+  if (river > 0) out.lerp(_riverLush, river);
 
-  // Slope: steeper ground reads a touch browner/thinner.
-  const slope = Math.min(1, Math.hypot(hx, hz) / 4);
-  out.lerp(_brown, slope * 0.3);
+  return out;
+}
 
-  // River margin: darker, lusher within ~30m of the water.
-  if (rd < 30) out.lerp(_riverLush, (1 - rd / 30) * 0.6);
-
+// Task 38 Part A/D, second design — the surface paint layer, CPU-sampled.
+//
+// The first version of this sampled paint per-FRAGMENT in a patched
+// MeshStandardMaterial shader (custom `shade`/`vPaintUv` varyings, a
+// `#include <uv_vertex>`/`#include <color_fragment>` patch). It never got
+// correctly aligned: even after re-deriving and fixing the PlaneGeometry
+// rotation's UV flip (v=1 lands at local -Z, not +Z, after
+// geo.rotateX(-PI/2) — confirmed against three.js's actual source), and
+// fixing a view-angle-dependent fwidth() threshold bug, painted boundaries
+// still didn't line up with the real hedgerows/walls, and rendering a raw
+// UV/attribute gradient straight to colour (bypassing the texture entirely,
+// as a diagnostic) showed large flat facets instead of the smooth per-vertex
+// gradient it should have been — a rendering-pipeline-level problem this
+// investigation couldn't pin down through static analysis.
+//
+// Given that, this now uses the SAME CPU-side lookup the debug readout panel
+// already trusts (surface-tiles.js's sampleSurfaceColour/getSurfaceInfoAt —
+// plain world-position math, no geometry/UV involved at all) baked into a
+// per-vertex `color` attribute, exactly like groundTint/LOD1 always has.
+// Trade-off: paint detail is now capped at the 1.66m vertex spacing rather
+// than the 0.83m texel spacing (Part A's stated reason for wanting
+// per-fragment sampling in the first place) — but it is GUARANTEED to agree
+// with the readout and the real field boundaries, because it's the exact
+// same code path. Revisit per-fragment sampling once this simpler,
+// correctness-first version is confirmed to actually align.
+function paintTint(x, z, disp, hx, hz, rd, debug, out = _tint) {
+  sampleSurfaceColour(x, z, out);
+  if (!debug) {
+    const [alt, slope, river] = shadeFactors(disp, hx, hz, rd);
+    out.lerp(_straw, alt);
+    out.lerp(_brown, slope);
+    if (river > 0) out.lerp(_riverLush, river);
+  }
   return out;
 }
 
@@ -379,6 +435,7 @@ function createTerrain(group) {
     }),
     async reload() {
       if (!await reloadTerrainCache()) return false;
+      await reloadSurfaceCache(); // task 38: paint reloads alongside height, same contract
       if (fallbackMesh) {
         fallbackMesh.geometry.dispose();
         group.remove(fallbackMesh);
@@ -388,6 +445,7 @@ function createTerrain(group) {
       terrainState = createCachedTerrain(group, fieldMat);
       return true;
     },
+    setSurfaceDebugOverlay: (v) => terrainState.setDebugOverlay?.(v),
   };
 }
 
@@ -396,12 +454,25 @@ function createCachedTerrain(group, material) {
   const near = [];
   const coarse = [];
   const stitches = [];
+
+  // Debug overlay state (task 38 Part F) — LOD0 tiles are rebuilt (their
+  // per-vertex colour recomputed via paintTint's debug branch) whenever this
+  // toggles; see setDebugOverlay below.
+  let debugPaint = false;
+
   for (const tile of getTerrainTiles(0)) {
     const centreX = -1700 + (tile.x + 0.5) * 425;
     const centreZ = -1700 + (tile.z + 0.5) * 425;
-    const mesh = createTerrainTile(tile, material, 425);
+    const mesh = createTerrainTile(tile, material, 425, true, debugPaint);
     group.add(mesh);
-    near.push({ tile, mesh, x: centreX, z: centreZ });
+    // colorCache keeps both the normal and debug colour arrays per tile —
+    // computing 257² vertices × 64 tiles of paintTint is the genuinely
+    // expensive part of a debug-overlay toggle (not, as first assumed, the
+    // geometry rebuild), so recomputing it on every single toggle is wasted
+    // work once you've already paid for it once. Keyed by the debugPaint
+    // boolean; the entry for the mode just built is filled in immediately,
+    // the other is filled lazily on first use in setDebugOverlay.
+    near.push({ tile, mesh, x: centreX, z: centreZ, colorCache: { [debugPaint]: mesh.geometry.attributes.color.array.slice() } });
   }
   for (const tile of getTerrainTiles(1)) {
     const centreX = -1700 + (tile.x + 0.5) * 850;
@@ -452,8 +523,12 @@ function createCachedTerrain(group, material) {
       if (!lod0Keys.has(`${item.tile.x},${item.tile.z}`)) continue;
       item.mesh.geometry.dispose();
       group.remove(item.mesh);
-      item.mesh = createTerrainTile(item.tile, material, 425);
+      item.mesh = createTerrainTile(item.tile, material, 425, true, debugPaint);
       group.add(item.mesh);
+      // Sculpting changes height, which shading (and hence both cached
+      // colour arrays) depends on — reset the cache to just the mode this
+      // rebuild recomputed; the other mode recomputes lazily next toggle.
+      item.colorCache = { [debugPaint]: item.mesh.geometry.attributes.color.array.slice() };
     }
     for (const item of coarse) {
       if (!lod1Keys.has(`${item.tile.x},${item.tile.z}`)) continue;
@@ -475,9 +550,35 @@ function createCachedTerrain(group, material) {
     // corrects itself on the very next frame — no need to reapply it here.
   }
 
+  // Rebuilds every LOD0 tile's vertex colours with paintTint's debug branch
+  // (flat material identity, no shading) — cheap enough as a one-off manual
+  // toggle (64 tiles, same cost as the initial load) even though it isn't a
+  // per-frame operation.
+  function setDebugOverlay(v) {
+    if (debugPaint === v) return;
+    debugPaint = v;
+    // Recolour in place from the cache (see near.push above) — no geometry
+    // rebuild, and no recomputation at all past the first time each mode is
+    // used. Measured: rebuilding geometry wasn't actually the expensive part
+    // of this toggle, the 64 tiles × 257² vertices of paintTint/groundTint
+    // calls were — caching both colour arrays turns every toggle after the
+    // first into a plain typed-array copy.
+    for (const item of near) {
+      let colors = item.colorCache[debugPaint];
+      if (!colors) {
+        colors = computeTileColors(item.tile, 425, true, debugPaint);
+        item.colorCache[debugPaint] = colors;
+      }
+      const colorAttr = item.mesh.geometry.attributes.color;
+      colorAttr.array.set(colors);
+      colorAttr.needsUpdate = true;
+    }
+  }
+
   return {
     update,
     rebuildTiles,
+    setDebugOverlay,
     dispose() {
       for (const item of [...near, ...coarse]) {
         item.mesh.geometry.dispose();
@@ -542,15 +643,16 @@ function createTerrainStitch(tile, edge, material) {
   return mesh;
 }
 
-function createTerrainTile(tile, material, size) {
+// Split out of createTerrainTile so setDebugOverlay can recolour the near
+// tiles WITHOUT rebuilding their geometry (PlaneGeometry construction +
+// computeVertexNormals over 257² vertices was the actual cost of toggling
+// the debug overlay — the height data hasn't changed, only which colour
+// function runs, so redoing the geometry was pure waste).
+function computeTileColors(tile, size, usePaint, debugPaint) {
   const segments = tile.samples - 1;
-  const geo = new THREE.PlaneGeometry(size, size, segments, segments);
-  geo.rotateX(-Math.PI / 2);
-  const positions = geo.attributes.position.array;
   const colors = new Float32Array(tile.values.length * 3);
   for (let i = 0; i < tile.values.length; i++) {
     const height = dequantizeHeight(tile.values[i]);
-    positions[i * 3 + 1] = height - GROUND_BASE;
     const col = i % tile.samples;
     const row = (i / tile.samples) | 0;
     const x = -1700 + tile.x * size + (col / segments) * size;
@@ -559,11 +661,33 @@ function createTerrainTile(tile, material, size) {
     const right = dequantizeHeight(tile.values[row * tile.samples + Math.min(segments, col + 1)]);
     const above = dequantizeHeight(tile.values[Math.max(0, row - 1) * tile.samples + col]);
     const below = dequantizeHeight(tile.values[Math.min(segments, row + 1) * tile.samples + col]);
-    const tint = groundTint(x, z, height - GROUND_BASE, right - left, below - above, riverDistance(x, z));
-    tint.toArray(colors, i * 3);
+    const disp = height - GROUND_BASE;
+    const hx = right - left;
+    const hz = below - above;
+    const rd = riverDistance(x, z);
+    if (usePaint) {
+      paintTint(x, z, disp, hx, hz, rd, debugPaint).toArray(colors, i * 3);
+    } else {
+      groundTint(x, z, disp, hx, hz, rd).toArray(colors, i * 3);
+    }
+  }
+  return colors;
+}
+
+// usePaint=true (LOD0 only, task 38 Part D) sources the `color` attribute
+// from paintTint (paint data + shading) instead of groundTint (parcel-hash +
+// shading) — debugPaint forwards to paintTint's flat/no-shading debug mode.
+// LOD1/coarse tiles pass usePaint=false (the default) and keep groundTint.
+function createTerrainTile(tile, material, size, usePaint = false, debugPaint = false) {
+  const segments = tile.samples - 1;
+  const geo = new THREE.PlaneGeometry(size, size, segments, segments);
+  geo.rotateX(-Math.PI / 2);
+  const positions = geo.attributes.position.array;
+  for (let i = 0; i < tile.values.length; i++) {
+    positions[i * 3 + 1] = dequantizeHeight(tile.values[i]) - GROUND_BASE;
   }
 
-  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(computeTileColors(tile, size, usePaint, debugPaint), 3));
   geo.attributes.position.needsUpdate = true;
   geo.computeVertexNormals();
   const mesh = new THREE.Mesh(geo, material);

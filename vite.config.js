@@ -1,5 +1,6 @@
 import { defineConfig } from 'vite';
 import { terrainSavePlugin } from './scripts/terrain-save-plugin.mjs';
+import { surfaceSavePlugin } from './scripts/surface-save-plugin.mjs';
 
 export default defineConfig(({ command }) => ({
   root: '.',
@@ -14,10 +15,11 @@ export default defineConfig(({ command }) => ({
       },
     },
   },
-  // Dev-only: lets the in-browser terrain sculpt tools (task 37) write
-  // edited tiles straight to public/terrain/. `command` is 'serve' for
-  // `vite`/`npm run dev` and 'build' for `vite build`/`npm run build`, so
-  // this plugin — and the endpoint it registers — is absent from any
-  // production bundle and from `vite preview`'s static file server.
-  plugins: command === 'serve' ? [terrainSavePlugin()] : [],
+  // Dev-only: lets the in-browser terrain sculpt tools (task 37) and surface
+  // paint brush (task 39) write edited tiles straight to public/terrain/ and
+  // public/surface/. `command` is 'serve' for `vite`/`npm run dev` and
+  // 'build' for `vite build`/`npm run build`, so these plugins — and the
+  // endpoints they register — are absent from any production bundle and
+  // from `vite preview`'s static file server.
+  plugins: command === 'serve' ? [terrainSavePlugin(), surfaceSavePlugin()] : [],
 }));

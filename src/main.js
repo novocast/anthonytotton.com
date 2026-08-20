@@ -33,6 +33,7 @@ import {
   START_Z,
 } from './terrain.js';
 import { getGroundHeight, getTerrainHeight, loadTerrainCache } from './terrain-surface.js';
+import { loadSurfaceCache } from './surface-tiles.js';
 
 // Task 12: groundHeight() now plunges to a riverbed 4m under the water surface
 // (see the gorge-floor comment where this is used, in animate()). Clamp it so
@@ -364,6 +365,7 @@ scene.add(fillLight);
 const sky = createSky(scene);
 setCloudShadowTexture(sky.cloudTex);
 await loadTerrainCache();
+await loadSurfaceCache(); // task 38: paint tiles alongside height tiles, before ground meshes are built
 const environment = createEnvironment(scene);
 const water = createWater(scene, renderer);
 const birds = createBirds(scene); // a few silhouettes circling over the valley
