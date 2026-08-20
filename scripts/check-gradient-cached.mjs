@@ -6,8 +6,6 @@ import {
   groundHeight,
   bridgeSurfaceHeight,
   BRIDGES,
-  QUAY_Y,
-  quayWeight,
 } from '../src/heightfield.js';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -17,9 +15,15 @@ const roads = JSON.parse(await fs.readFile(path.join(root, 'src', 'roads.data.js
 const level = manifest.levels.find((entry) => entry.lod === 0);
 const tiles = new Map();
 
+// Task 36: tiles are int16 + a manifest-level scale/offset, and the quayside
+// terrace is baked into the committed height rather than blended on read.
+const scale = (manifest.heightMax - manifest.heightMin) / (32767 - -32768);
+const offset = manifest.heightMin - -32768 * scale;
+const dequantize = (raw) => raw * scale + offset;
+
 for (const tile of level.tiles) {
   const buffer = await fs.readFile(path.join(terrainDir, tile.file));
-  tiles.set(`${tile.x},${tile.z}`, new Float32Array(buffer.buffer, buffer.byteOffset, buffer.byteLength / 4));
+  tiles.set(`${tile.x},${tile.z}`, new Int16Array(buffer.buffer, buffer.byteOffset, buffer.byteLength / 2));
 }
 
 function sampleTerrain(x, z) {
@@ -41,14 +45,15 @@ function sampleTerrain(x, z) {
   const b = values[z0 * level.samples + x0 + 1];
   const c = values[(z0 + 1) * level.samples + x0];
   const d = values[(z0 + 1) * level.samples + x0 + 1];
-  return (a * (1 - txf) + b * txf) * (1 - tzf) +
+  const raw = (a * (1 - txf) + b * txf) * (1 - tzf) +
     (c * (1 - txf) + d * txf) * tzf;
+  return dequantize(raw);
 }
 
+// The quayside terrace is baked into the committed tiles (task 36 Part D), so
+// the cached sample is already the finished ground surface — no runtime blend.
 function cachedGroundHeight(x, z) {
-  const natural = sampleTerrain(x, z);
-  const weight = quayWeight(x, z);
-  return weight > 0 ? natural * (1 - weight) + QUAY_Y * weight : natural;
+  return sampleTerrain(x, z);
 }
 
 function roadHeight(road, cached, x, z) {

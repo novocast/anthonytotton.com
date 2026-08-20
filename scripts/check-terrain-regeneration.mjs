@@ -23,8 +23,15 @@ const originalChecksums = new Map();
 const selectedFiles = new Set();
 const changedFiles = new Set();
 const probe = 'const roll = rollFade === 0 ? 0 : rollFade * (';
-const editedRoll = 'const probeEdit = x > -300 && x < -100 && z > -300 && z < -100 ? 0.25 : 0;\n  const roll = rollFade === 0 ? probeEdit : probeEdit + rollFade * (';
-const probePoint = { x: -212.5, z: -212.5 };
+// The probe box sits in tile (3,4) — same near-origin tile the default
+// --rect selects, but z > 100 keeps it well outside the city platform's
+// (task 36-unrelated) reach: cityPlatformWeight is a hard override toward
+// CITY_PLATFORM_Y near (0,-480), so the old box (z in -300..-100, ~340m from
+// the platform centre) landed at platform weight ~1 and the 0.25m roll bump
+// got completely clipped away — a 0.000m delta that had nothing to do with
+// terrain caching. This box is ~720m from the platform centre (weight 0).
+const editedRoll = 'const probeEdit = x > -300 && x < -100 && z > 100 && z < 300 ? 0.25 : 0;\n  const roll = rollFade === 0 ? probeEdit : probeEdit + rollFade * (';
+const probePoint = { x: -212.5, z: 212.5 };
 let probeOriginalBuffer;
 
 function checksum(buffer) {
@@ -32,7 +39,7 @@ function checksum(buffer) {
 }
 
 function runBake(...args) {
-  execFileSync(process.execPath, [bakeScript, ...args], { cwd: root, stdio: 'inherit' });
+  execFileSync(process.execPath, [bakeScript, '--from-analytic', ...args], { cwd: root, stdio: 'inherit' });
 }
 
 for (const level of manifest.levels) {
@@ -46,7 +53,7 @@ for (const level of manifest.levels) {
     const buffer = await fs.readFile(path.join(terrainDir, tile.file));
     if (buffer.byteLength !== tile.bytes) throw new Error(`Missing or changed tile: ${tile.file}`);
     originalChecksums.set(tile.file, checksum(buffer));
-    if (tile.x === 3 && tile.z === 3 && level.lod === 0) probeOriginalBuffer = buffer;
+    if (tile.x === 3 && tile.z === 4 && level.lod === 0) probeOriginalBuffer = buffer;
     if (maxX >= expanded[0] && minX <= expanded[2] && maxZ >= expanded[1] && minZ <= expanded[3]) {
       selectedFiles.add(tile.file);
     }
@@ -60,22 +67,24 @@ if (!sourceBefore.includes(probe)) throw new Error('Unable to locate the terrain
 
 try {
   await fs.writeFile(sourceFile, sourceBefore.replace(probe, editedRoll));
-  const originalHash = manifest.source.sha256;
   runBake(`--rect=${rectText}`);
   const editedManifest = JSON.parse(await fs.readFile(path.join(terrainDir, 'manifest.json'), 'utf8'));
-  if (editedManifest.source.sha256 === originalHash) throw new Error('Probe edit did not change the source hash');
+
+  const scale = (editedManifest.heightMax - editedManifest.heightMin) / (32767 - -32768);
+  const offset = editedManifest.heightMin - -32768 * scale;
+  const dequantize = (raw) => raw * scale + offset;
 
   const fine = editedManifest.levels.find((level) => level.lod === 0);
   const tx = Math.floor((probePoint.x - editedManifest.bounds.minX) / fine.tileSize);
   const tz = Math.floor((probePoint.z - editedManifest.bounds.minZ) / fine.tileSize);
   const probeTile = fine.tiles.find((tile) => tile.x === tx && tile.z === tz);
   const probeBuffer = await fs.readFile(path.join(terrainDir, probeTile.file));
-  const probeValues = new Float32Array(probeBuffer.buffer, probeBuffer.byteOffset, probeBuffer.byteLength / 4);
+  const probeValues = new Int16Array(probeBuffer.buffer, probeBuffer.byteOffset, probeBuffer.byteLength / 2);
   const probeCol = Math.round(((probePoint.x - (editedManifest.bounds.minX + tx * fine.tileSize)) / fine.tileSize) * (fine.samples - 1));
   const probeRow = Math.round(((probePoint.z - (editedManifest.bounds.minZ + tz * fine.tileSize)) / fine.tileSize) * (fine.samples - 1));
   const probeIndex = probeRow * fine.samples + probeCol;
-  const originalProbeValues = new Float32Array(probeOriginalBuffer.buffer, probeOriginalBuffer.byteOffset, probeOriginalBuffer.byteLength / 4);
-  const probeDelta = probeValues[probeIndex] - originalProbeValues[probeIndex];
+  const originalProbeValues = new Int16Array(probeOriginalBuffer.buffer, probeOriginalBuffer.byteOffset, probeOriginalBuffer.byteLength / 2);
+  const probeDelta = dequantize(probeValues[probeIndex]) - dequantize(originalProbeValues[probeIndex]);
   if (probeDelta < 0.24 || probeDelta > 0.26) throw new Error(`Probe height delta was ${probeDelta.toFixed(3)}m, expected 0.25m`);
 
   for (const file of originalChecksums.keys()) {
@@ -89,16 +98,11 @@ try {
   const roadsAfter = await fs.readFile(path.join(root, 'src', 'roads.data.json'));
   if (!roadsAfter.equals(roadsBefore)) throw new Error('Terrain regeneration changed baked road data');
   console.log(`Regeneration changed ${changedFiles.size} selected tile(s) of ${originalChecksums.size}`);
-  console.log(`Source hash changed: ${originalHash} -> ${editedManifest.source.sha256}`);
 } finally {
   await fs.writeFile(sourceFile, sourceBefore);
   runBake();
 }
 
-const restoredManifest = JSON.parse(await fs.readFile(path.join(terrainDir, 'manifest.json'), 'utf8'));
-if (restoredManifest.source.sha256 !== manifest.source.sha256) {
-  throw new Error('Restored bake did not recover the original source hash');
-}
 for (const [file, expected] of originalChecksums) {
   const actual = checksum(await fs.readFile(path.join(terrainDir, file)));
   if (actual !== expected) throw new Error(`Restored bake changed tile: ${file}`);

@@ -1,0 +1,673 @@
+{
+  "version": 1,
+  "surface": "natural-ground",
+  "format": 2,
+  "heightMin": -80,
+  "heightMax": 260,
+  "bounds": {
+    "minX": -1700,
+    "maxX": 1700,
+    "minZ": -1700,
+    "maxZ": 1700
+  },
+  "levels": [
+    {
+      "lod": 0,
+      "tileSize": 425,
+      "samples": 257,
+      "countX": 8,
+      "countZ": 8,
+      "tiles": [
+        {
+          "x": 0,
+          "z": 0,
+          "samples": 257,
+          "file": "lod-0-0-0.i16",
+          "bytes": 132098,
+          "sha256": "80e9596fb6119c2ed4ed0b1d7fcbc2c07435644776726feb77721afddb1454c3"
+        },
+        {
+          "x": 1,
+          "z": 0,
+          "samples": 257,
+          "file": "lod-0-1-0.i16",
+          "bytes": 132098,
+          "sha256": "1dc4ef7be98777d788fbad3bda0bd3d5a8091ccb40c69d25cc0999449af9b5e1"
+        },
+        {
+          "x": 2,
+          "z": 0,
+          "samples": 257,
+          "file": "lod-0-2-0.i16",
+          "bytes": 132098,
+          "sha256": "c5782a6e5c08cd58e1802149d8daed1b6c4ccb173c62f4772c41742f82af43df"
+        },
+        {
+          "x": 3,
+          "z": 0,
+          "samples": 257,
+          "file": "lod-0-3-0.i16",
+          "bytes": 132098,
+          "sha256": "424be01bfe28abe2f6fa6736e699be8212d15f343320a06f65c22ee68a47f327"
+        },
+        {
+          "x": 4,
+          "z": 0,
+          "samples": 257,
+          "file": "lod-0-4-0.i16",
+          "bytes": 132098,
+          "sha256": "fe30e0e361ec918291e3f707563832cbf5fdf7ca563eb51da7eda7a6ad05b8c1"
+        },
+        {
+          "x": 5,
+          "z": 0,
+          "samples": 257,
+          "file": "lod-0-5-0.i16",
+          "bytes": 132098,
+          "sha256": "49cdb8b915d1cd8155a344dc4b886ea6053e2b1e8fbc866a1995ea90bece0d75"
+        },
+        {
+          "x": 6,
+          "z": 0,
+          "samples": 257,
+          "file": "lod-0-6-0.i16",
+          "bytes": 132098,
+          "sha256": "09d182151053f71b95588d77db048b522e9bc0ab780990d4bcabeba41bc9c7d1"
+        },
+        {
+          "x": 7,
+          "z": 0,
+          "samples": 257,
+          "file": "lod-0-7-0.i16",
+          "bytes": 132098,
+          "sha256": "fdf6b32b19bb7fa53d7a3015d18f64c4edf6d6838fd43ddfee3abdae6e810b5d"
+        },
+        {
+          "x": 0,
+          "z": 1,
+          "samples": 257,
+          "file": "lod-0-0-1.i16",
+          "bytes": 132098,
+          "sha256": "e20bb8ec49101bf7c75eeb5ec04b6a080092480b1ddfade01c8abb56fde09167"
+        },
+        {
+          "x": 1,
+          "z": 1,
+          "samples": 257,
+          "file": "lod-0-1-1.i16",
+          "bytes": 132098,
+          "sha256": "5049eb2a3b9c27917ef13a7d080474f0666ae60ec896658850ff1eb1c4fdefc0"
+        },
+        {
+          "x": 2,
+          "z": 1,
+          "samples": 257,
+          "file": "lod-0-2-1.i16",
+          "bytes": 132098,
+          "sha256": "5a04e1aff9bf1f5daaa2cd389ad2d7f69d72e5a32147322fa1e40df4e03ce5fd"
+        },
+        {
+          "x": 3,
+          "z": 1,
+          "samples": 257,
+          "file": "lod-0-3-1.i16",
+          "bytes": 132098,
+          "sha256": "e9f04e13a6632a8cc1845c803e097af17f1bf58992d22f74525403ff11402bb9"
+        },
+        {
+          "x": 4,
+          "z": 1,
+          "samples": 257,
+          "file": "lod-0-4-1.i16",
+          "bytes": 132098,
+          "sha256": "0b3febbd9c48de7847508cce6c5405b43653a0d2ff75241babf07672274c9266"
+        },
+        {
+          "x": 5,
+          "z": 1,
+          "samples": 257,
+          "file": "lod-0-5-1.i16",
+          "bytes": 132098,
+          "sha256": "4ea53b8bf92a967e36c0a473f07a010ab86be49a7b5919ec925c8d230698a8a0"
+        },
+        {
+          "x": 6,
+          "z": 1,
+          "samples": 257,
+          "file": "lod-0-6-1.i16",
+          "bytes": 132098,
+          "sha256": "885af96da9c2527ac5e1b984faa9847f25edb60f1749e6a5cbb429761edce3be"
+        },
+        {
+          "x": 7,
+          "z": 1,
+          "samples": 257,
+          "file": "lod-0-7-1.i16",
+          "bytes": 132098,
+          "sha256": "90e1a76edc5a74337dbe263687cb97563240520d51df7bc6a4056b2a86e8b3be"
+        },
+        {
+          "x": 0,
+          "z": 2,
+          "samples": 257,
+          "file": "lod-0-0-2.i16",
+          "bytes": 132098,
+          "sha256": "6adaedd6e3df099141643203f529ce9552ae8ff1fc5123c5ab915348251871f3"
+        },
+        {
+          "x": 1,
+          "z": 2,
+          "samples": 257,
+          "file": "lod-0-1-2.i16",
+          "bytes": 132098,
+          "sha256": "418672face2722f7696fb7e977eadd13bb0256f4f3a530304d7d40379ab26a81"
+        },
+        {
+          "x": 2,
+          "z": 2,
+          "samples": 257,
+          "file": "lod-0-2-2.i16",
+          "bytes": 132098,
+          "sha256": "2f2143498300750153b9ce7e44ba1a65e0ea3d8cf6956ccf3e811e7cd4ebc163"
+        },
+        {
+          "x": 3,
+          "z": 2,
+          "samples": 257,
+          "file": "lod-0-3-2.i16",
+          "bytes": 132098,
+          "sha256": "d7c2762c3e2f3e78387e69be5e1baca88cb3b53cf5d8dd60c8799a09f07c35c6"
+        },
+        {
+          "x": 4,
+          "z": 2,
+          "samples": 257,
+          "file": "lod-0-4-2.i16",
+          "bytes": 132098,
+          "sha256": "02cb52b0cf1328757b79fd211b37e1c0c33235a1696ee53144bb241b5c523f0e"
+        },
+        {
+          "x": 5,
+          "z": 2,
+          "samples": 257,
+          "file": "lod-0-5-2.i16",
+          "bytes": 132098,
+          "sha256": "81263d2074caf7def73f03b3de8156b22941cba9eba185e01ffe0849a6bdbb34"
+        },
+        {
+          "x": 6,
+          "z": 2,
+          "samples": 257,
+          "file": "lod-0-6-2.i16",
+          "bytes": 132098,
+          "sha256": "f02c1c0631d7d4882174b73f6e1a041e8fbb333132fe8c45d392bd86ef8a5938"
+        },
+        {
+          "x": 7,
+          "z": 2,
+          "samples": 257,
+          "file": "lod-0-7-2.i16",
+          "bytes": 132098,
+          "sha256": "424566d45289d8b4996afe485524ab71ccd061fad3bf85bef322cb86aa04f9e5"
+        },
+        {
+          "x": 0,
+          "z": 3,
+          "samples": 257,
+          "file": "lod-0-0-3.i16",
+          "bytes": 132098,
+          "sha256": "ab07e9c779e08bf45fdf6bfc9942d118674e13838af9288c693b4fea8c2737ec"
+        },
+        {
+          "x": 1,
+          "z": 3,
+          "samples": 257,
+          "file": "lod-0-1-3.i16",
+          "bytes": 132098,
+          "sha256": "b613fc4f5e745a5ae8238ae5532d1e9a53d540f764bd40d4826ac4d54a13df72"
+        },
+        {
+          "x": 2,
+          "z": 3,
+          "samples": 257,
+          "file": "lod-0-2-3.i16",
+          "bytes": 132098,
+          "sha256": "7bfca79cd5a4dcb1b7fd32c65e4a00fc8b165b271b883152c8a094503ad41f89"
+        },
+        {
+          "x": 3,
+          "z": 3,
+          "samples": 257,
+          "file": "lod-0-3-3.i16",
+          "bytes": 132098,
+          "sha256": "c9e90f87a8d3fca13c273550b45f3db91cb1fedd04a98594602fcd99197e3e62"
+        },
+        {
+          "x": 4,
+          "z": 3,
+          "samples": 257,
+          "file": "lod-0-4-3.i16",
+          "bytes": 132098,
+          "sha256": "e2cb7bd9c963e6d8bcade11a36441ae90fcc3071b0f69c6272817c75b465503b"
+        },
+        {
+          "x": 5,
+          "z": 3,
+          "samples": 257,
+          "file": "lod-0-5-3.i16",
+          "bytes": 132098,
+          "sha256": "aac69364131cad22e33775974bf1926a1fd7e5ce2d7ea52c08991bd8dabd0854"
+        },
+        {
+          "x": 6,
+          "z": 3,
+          "samples": 257,
+          "file": "lod-0-6-3.i16",
+          "bytes": 132098,
+          "sha256": "d915fc5b52ffd09e04e1717d9f84aff0b9a91699ed6693416a28d0adb35b53e2"
+        },
+        {
+          "x": 7,
+          "z": 3,
+          "samples": 257,
+          "file": "lod-0-7-3.i16",
+          "bytes": 132098,
+          "sha256": "e84667254070bc94306708e60a7f63c634e930c1f20188d10a0512c6a0ccfa42"
+        },
+        {
+          "x": 0,
+          "z": 4,
+          "samples": 257,
+          "file": "lod-0-0-4.i16",
+          "bytes": 132098,
+          "sha256": "b6e57c7b5a7f8986ca684dfd496f93106250ce6490a0fc3e6b592b8c45a8aadf"
+        },
+        {
+          "x": 1,
+          "z": 4,
+          "samples": 257,
+          "file": "lod-0-1-4.i16",
+          "bytes": 132098,
+          "sha256": "c3273ade5853fc1eec9803e0140794fd64a565f86c312e024d5f28b6f73f2b8f"
+        },
+        {
+          "x": 2,
+          "z": 4,
+          "samples": 257,
+          "file": "lod-0-2-4.i16",
+          "bytes": 132098,
+          "sha256": "f85e781f5c2b457c17e588a455c23467eb282443ed91ebacd6db9a64c4ff76b4"
+        },
+        {
+          "x": 3,
+          "z": 4,
+          "samples": 257,
+          "file": "lod-0-3-4.i16",
+          "bytes": 132098,
+          "sha256": "2ebc6070d9ce3fada22ec7080d31729a507893b6f8b0dc8f745096940e0e54e9"
+        },
+        {
+          "x": 4,
+          "z": 4,
+          "samples": 257,
+          "file": "lod-0-4-4.i16",
+          "bytes": 132098,
+          "sha256": "76a555ea4bca0b9e78933be07c52c74a3d22b203144fb2744229add884ed5fe1"
+        },
+        {
+          "x": 5,
+          "z": 4,
+          "samples": 257,
+          "file": "lod-0-5-4.i16",
+          "bytes": 132098,
+          "sha256": "9836038152b3d5cf91c814bb3f98802a7694b2d223f4df281ab3d8aed1eae2d9"
+        },
+        {
+          "x": 6,
+          "z": 4,
+          "samples": 257,
+          "file": "lod-0-6-4.i16",
+          "bytes": 132098,
+          "sha256": "6b43f8d121f2458369467126d52bea1ec6f98ad23627ef046ceaaaf9b086d6e6"
+        },
+        {
+          "x": 7,
+          "z": 4,
+          "samples": 257,
+          "file": "lod-0-7-4.i16",
+          "bytes": 132098,
+          "sha256": "a055f38664e8e2e3f7dcf9d0e6713a1f9ea6ae2a5c0954a035c2727f2865183a"
+        },
+        {
+          "x": 0,
+          "z": 5,
+          "samples": 257,
+          "file": "lod-0-0-5.i16",
+          "bytes": 132098,
+          "sha256": "7aa3d5d27969f461a5e1042bd1586986a4dcfbfc3633dd01cd440e7bec9ff9a4"
+        },
+        {
+          "x": 1,
+          "z": 5,
+          "samples": 257,
+          "file": "lod-0-1-5.i16",
+          "bytes": 132098,
+          "sha256": "5df2368f99fac9dce2feada3f972c408919ae7bb8ef4362e950e5bdaac2da559"
+        },
+        {
+          "x": 2,
+          "z": 5,
+          "samples": 257,
+          "file": "lod-0-2-5.i16",
+          "bytes": 132098,
+          "sha256": "62745632f23336831b72b8fc0880a319b452947fdadcffd88e48a6de975357e7"
+        },
+        {
+          "x": 3,
+          "z": 5,
+          "samples": 257,
+          "file": "lod-0-3-5.i16",
+          "bytes": 132098,
+          "sha256": "703a72809335cf6cf221bb821ae39a7035e3011f4f815c93ab13c64fbe19fb80"
+        },
+        {
+          "x": 4,
+          "z": 5,
+          "samples": 257,
+          "file": "lod-0-4-5.i16",
+          "bytes": 132098,
+          "sha256": "80b3c91e23def60e72325c8f8d9dd737b0aed8251a7923615bf35c9406818441"
+        },
+        {
+          "x": 5,
+          "z": 5,
+          "samples": 257,
+          "file": "lod-0-5-5.i16",
+          "bytes": 132098,
+          "sha256": "b7a1a61eab03f63098e0c412d06a512c1a9eb75dd584e46253247a581310cebc"
+        },
+        {
+          "x": 6,
+          "z": 5,
+          "samples": 257,
+          "file": "lod-0-6-5.i16",
+          "bytes": 132098,
+          "sha256": "6b6e03b80a9afe0ef256ea96041fe57c77df88827857f059dffe753fa0ddba05"
+        },
+        {
+          "x": 7,
+          "z": 5,
+          "samples": 257,
+          "file": "lod-0-7-5.i16",
+          "bytes": 132098,
+          "sha256": "5e99290bfaf15d5a2cd5f69b6a24645783bef35fa86fbce6ba920551eb6b15e9"
+        },
+        {
+          "x": 0,
+          "z": 6,
+          "samples": 257,
+          "file": "lod-0-0-6.i16",
+          "bytes": 132098,
+          "sha256": "58d452a86bc6ac386cb2fe05aa411fc8832c311bfb7940376aae6935b9b63fa1"
+        },
+        {
+          "x": 1,
+          "z": 6,
+          "samples": 257,
+          "file": "lod-0-1-6.i16",
+          "bytes": 132098,
+          "sha256": "71dc9eb781fe22d537cd67b0ca954277208cb6eec3641791c4390b7a562afea1"
+        },
+        {
+          "x": 2,
+          "z": 6,
+          "samples": 257,
+          "file": "lod-0-2-6.i16",
+          "bytes": 132098,
+          "sha256": "b2bded548e7f857623f6a32c1d8e768eb6f48b0c7dcb7bfc83577a9891f8d9ae"
+        },
+        {
+          "x": 3,
+          "z": 6,
+          "samples": 257,
+          "file": "lod-0-3-6.i16",
+          "bytes": 132098,
+          "sha256": "8841e5db651c4cb9733676116eb2262af00fa1ac61652961a1c1183c864863cb"
+        },
+        {
+          "x": 4,
+          "z": 6,
+          "samples": 257,
+          "file": "lod-0-4-6.i16",
+          "bytes": 132098,
+          "sha256": "5784d4af57a4c374472b4bbbf340f665ea372bcdd16e338c13150c53ed7511c8"
+        },
+        {
+          "x": 5,
+          "z": 6,
+          "samples": 257,
+          "file": "lod-0-5-6.i16",
+          "bytes": 132098,
+          "sha256": "5a123df19d2ecc222c13dc5645070613fd3591bf268937cf48e0ed09d4873123"
+        },
+        {
+          "x": 6,
+          "z": 6,
+          "samples": 257,
+          "file": "lod-0-6-6.i16",
+          "bytes": 132098,
+          "sha256": "c13c291beddb62f8a2ec2481a3b75aad0bd9a02ffb9a3b233a2a878a2f214e69"
+        },
+        {
+          "x": 7,
+          "z": 6,
+          "samples": 257,
+          "file": "lod-0-7-6.i16",
+          "bytes": 132098,
+          "sha256": "4802c52b5b354f7a2ee5163413079be08c94aeb7e262c1c39899edc39da771e6"
+        },
+        {
+          "x": 0,
+          "z": 7,
+          "samples": 257,
+          "file": "lod-0-0-7.i16",
+          "bytes": 132098,
+          "sha256": "4a801aa6812c25dbd0d79a20415416bf971069827e5a26b2e8ee1e5d5e6f9de8"
+        },
+        {
+          "x": 1,
+          "z": 7,
+          "samples": 257,
+          "file": "lod-0-1-7.i16",
+          "bytes": 132098,
+          "sha256": "1f1152f7405450182d7080ea578169667d1eb7c7f6f8de8a6bea8fe63aa00461"
+        },
+        {
+          "x": 2,
+          "z": 7,
+          "samples": 257,
+          "file": "lod-0-2-7.i16",
+          "bytes": 132098,
+          "sha256": "3bc36fb6399c8cd40d052be75b4c4cd960e4fe6e61e825612aa9010dbd22352c"
+        },
+        {
+          "x": 3,
+          "z": 7,
+          "samples": 257,
+          "file": "lod-0-3-7.i16",
+          "bytes": 132098,
+          "sha256": "6dfbd167245bfc901184cfd4113a430c62a4dcccfaf7814d3242adfa5e4d429b"
+        },
+        {
+          "x": 4,
+          "z": 7,
+          "samples": 257,
+          "file": "lod-0-4-7.i16",
+          "bytes": 132098,
+          "sha256": "82f79f660fdcff8c35d08b81490f05a9faa93d12b11bf4178599958cb221591f"
+        },
+        {
+          "x": 5,
+          "z": 7,
+          "samples": 257,
+          "file": "lod-0-5-7.i16",
+          "bytes": 132098,
+          "sha256": "432ae314a247eb3bb24bff6b9bdb8da0a6c19bf62acae3e829336d586a825874"
+        },
+        {
+          "x": 6,
+          "z": 7,
+          "samples": 257,
+          "file": "lod-0-6-7.i16",
+          "bytes": 132098,
+          "sha256": "de761828be3c5d6c1f7fc40d884a6085f35295ea45707b04d417f621e9f70d0c"
+        },
+        {
+          "x": 7,
+          "z": 7,
+          "samples": 257,
+          "file": "lod-0-7-7.i16",
+          "bytes": 132098,
+          "sha256": "d27aa925a0b98e7895397bb610524d42972c4e851c2397e5173cc3db8a436358"
+        }
+      ]
+    },
+    {
+      "lod": 1,
+      "tileSize": 850,
+      "samples": 129,
+      "countX": 4,
+      "countZ": 4,
+      "tiles": [
+        {
+          "x": 0,
+          "z": 0,
+          "samples": 129,
+          "file": "lod-1-0-0.i16",
+          "bytes": 33282,
+          "sha256": "8f68a8f710ac22eec68e4b6134330eddd9a000494fe03226b739dbe834b88ac9"
+        },
+        {
+          "x": 1,
+          "z": 0,
+          "samples": 129,
+          "file": "lod-1-1-0.i16",
+          "bytes": 33282,
+          "sha256": "7711fb1172f707c18c1c1cb9413ec71c5570a248ed90cda2437d05815631f1a5"
+        },
+        {
+          "x": 2,
+          "z": 0,
+          "samples": 129,
+          "file": "lod-1-2-0.i16",
+          "bytes": 33282,
+          "sha256": "3d7f57cc4ede4e1f9bd2d38aa02b49d5f640faec51fdf7d510a129788ccb1ec8"
+        },
+        {
+          "x": 3,
+          "z": 0,
+          "samples": 129,
+          "file": "lod-1-3-0.i16",
+          "bytes": 33282,
+          "sha256": "e25a6911fc1070e9d45d1fa8196db2db557404761481c1f4353bc0bdce7ea238"
+        },
+        {
+          "x": 0,
+          "z": 1,
+          "samples": 129,
+          "file": "lod-1-0-1.i16",
+          "bytes": 33282,
+          "sha256": "fb16e0f37ed98b4ab83887542b99f6958d922776f5d4d1173a161ef1948a417b"
+        },
+        {
+          "x": 1,
+          "z": 1,
+          "samples": 129,
+          "file": "lod-1-1-1.i16",
+          "bytes": 33282,
+          "sha256": "1251edc3fbcc1a981de277776830811f848529373ce4dd4c88c5489935019e0f"
+        },
+        {
+          "x": 2,
+          "z": 1,
+          "samples": 129,
+          "file": "lod-1-2-1.i16",
+          "bytes": 33282,
+          "sha256": "e7978018f5903a80e9688bbed98c609c4078198799c97ea1e0324a252e0c5244"
+        },
+        {
+          "x": 3,
+          "z": 1,
+          "samples": 129,
+          "file": "lod-1-3-1.i16",
+          "bytes": 33282,
+          "sha256": "77b50fd29db26cd8f2cc4f2983c3fd412976ee489ee4c360d0e469a95ae789e8"
+        },
+        {
+          "x": 0,
+          "z": 2,
+          "samples": 129,
+          "file": "lod-1-0-2.i16",
+          "bytes": 33282,
+          "sha256": "8160a3df779c28a5432737c7d9df5f0112502d325874f3c7854eccd9817d7584"
+        },
+        {
+          "x": 1,
+          "z": 2,
+          "samples": 129,
+          "file": "lod-1-1-2.i16",
+          "bytes": 33282,
+          "sha256": "2c0029d3581daa376e01771f428a64e16abb876bc9b008fcd0585d277fa95937"
+        },
+        {
+          "x": 2,
+          "z": 2,
+          "samples": 129,
+          "file": "lod-1-2-2.i16",
+          "bytes": 33282,
+          "sha256": "a83ea72de738d2d36e00b1ab8e5a41fb9b58a5b91b5c91044dc0e385d7c7fcbf"
+        },
+        {
+          "x": 3,
+          "z": 2,
+          "samples": 129,
+          "file": "lod-1-3-2.i16",
+          "bytes": 33282,
+          "sha256": "6f1ef8464329651fb84aed0b4de5f4840ba93e2b28a4f744c4d87d2bbe3dc3f3"
+        },
+        {
+          "x": 0,
+          "z": 3,
+          "samples": 129,
+          "file": "lod-1-0-3.i16",
+          "bytes": 33282,
+          "sha256": "7d1847de8914f16848722462242f0cb4f7f51be9b53e2314d5818f9adddf7a6d"
+        },
+        {
+          "x": 1,
+          "z": 3,
+          "samples": 129,
+          "file": "lod-1-1-3.i16",
+          "bytes": 33282,
+          "sha256": "86696c89107b3d32a41c4fd1200dd3a3e20911dbf72cd690fa8a1659c3537d3a"
+        },
+        {
+          "x": 2,
+          "z": 3,
+          "samples": 129,
+          "file": "lod-1-2-3.i16",
+          "bytes": 33282,
+          "sha256": "6a6791b6e49872e807a2f2d161d85888d95648bbc8f2f5daa3b58756bbeede1c"
+        },
+        {
+          "x": 3,
+          "z": 3,
+          "samples": 129,
+          "file": "lod-1-3-3.i16",
+          "bytes": 33282,
+          "sha256": "6d7666d440038c6d2a42fb8fed52c47701a6e255300483d02ab98a5865339a26"
+        }
+      ]
+    }
+  ]
+}

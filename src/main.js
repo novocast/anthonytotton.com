@@ -414,6 +414,15 @@ if (import.meta.env.DEV) {
   });
 }
 
+// In-world terrain sculpt/smooth tools (task 37) — F2 to enter. Dev-only and
+// tree-shaken out of the production bundle by this same guard.
+let terrainEditor = null;
+if (import.meta.env.DEV) {
+  import('./terrain-editor.js').then((m) => {
+    terrainEditor = m.installTerrainEditor({ camera, renderer, scene, car, environment });
+  });
+}
+
 // --- Controls ---
 const controls = new DrivingControls();
 
@@ -732,7 +741,7 @@ function animate() {
   // World detail streams around the fly camera while flying (so it loads in
   // wherever you go), and around the frozen car otherwise.
   const streamAnchor = flyCam.isActive() ? flyCam.getPosition() : car.position;
-  environment.update(streamAnchor); // keep the near-field grass ring with us
+  environment.update(streamAnchor); // keep distance-culled scenery layers current
   roads.update(streamAnchor); // show only the street lamps near the car
 
   // Keep the sun (and its shadow frustum) travelling with the car so shadows
@@ -829,6 +838,10 @@ function animate() {
 
   // Dev free-camera override (tp.cam(...)) still wins over both, unchanged.
   debugTp?._applyCamera(camera);
+
+  // Terrain editor (F2) rides the fly cam above; it only reads the resulting
+  // camera transform (for the brush raycast) and never applies its own.
+  terrainEditor?.update(dt);
 
   if (import.meta.env.DEV) renderer.info.reset();
   const renderStartedAt = performance.now();

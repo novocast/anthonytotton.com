@@ -2,17 +2,34 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { GROUND_BASE, terrainDisplacement } from '../src/heightfield.js';
+import { GROUND_BASE, terrainDisplacement, quayWeight, QUAY_Y } from '../src/heightfield.js';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const dir = path.join(root, 'public', 'terrain');
 const manifest = JSON.parse(await fs.readFile(path.join(dir, 'manifest.json'), 'utf8'));
 const { bounds } = manifest;
+const TERRAIN_FORMAT = 2;
+if (manifest.surface !== 'natural-ground' || manifest.format !== TERRAIN_FORMAT) {
+  throw new Error('Unexpected terrain cache surface or format');
+}
+const scale = (manifest.heightMax - manifest.heightMin) / (32767 - -32768);
+const offset = manifest.heightMin - -32768 * scale;
+const dequantize = (raw) => raw * scale + offset;
+
 let maxError = 0;
+let sumSqError = 0;
 let samplesChecked = 0;
+let maxQuantError = 0;
 let maxLodHeightError = 0;
 let maxLodNormalAngle = 0;
+let lodNormalOutliers = 0;
 let maxLodEdgeError = 0;
+
+function analyticHeightAt(x, z) {
+  const natural = GROUND_BASE + terrainDisplacement(x, z);
+  const weight = quayWeight(x, z);
+  return weight > 0 ? natural * (1 - weight) + QUAY_Y * weight : natural;
+}
 
 function sampleLevel(level, tiles, x, z) {
   const tx = Math.max(0, Math.min(level.countX - 1, Math.floor((x - bounds.minX) / level.tileSize)));
@@ -34,7 +51,8 @@ function sampleLevel(level, tiles, x, z) {
   const b = h[z0 * row + x0 + 1];
   const c = h[(z0 + 1) * row + x0];
   const d = h[(z0 + 1) * row + x0 + 1];
-  return (a * (1 - txf) + b * txf) * (1 - tzf) + (c * (1 - txf) + d * txf) * tzf;
+  const raw = (a * (1 - txf) + b * txf) * (1 - tzf) + (c * (1 - txf) + d * txf) * tzf;
+  return dequantize(raw);
 }
 
 function normalAt(level, tiles, x, z) {
@@ -52,20 +70,25 @@ for (const level of manifest.levels) {
     if (buffer.byteLength !== tile.bytes) throw new Error(`Wrong byte length: ${tile.file}`);
     const hash = crypto.createHash('sha256').update(buffer).digest('hex');
     if (hash !== tile.sha256) throw new Error(`Checksum mismatch: ${tile.file}`);
-    const values = new Float32Array(buffer.buffer, buffer.byteOffset, buffer.byteLength / 4);
+    const values = new Int16Array(buffer.buffer, buffer.byteOffset, buffer.byteLength / 2);
     tiles.set(`${tile.x},${tile.z}`, { ...tile, values });
-    for (const value of values) {
-      if (!Number.isFinite(value)) throw new Error(`Non-finite height: ${tile.file}`);
-    }
     const originX = bounds.minX + tile.x * level.tileSize;
     const originZ = bounds.minZ + tile.z * level.tileSize;
     for (let row = 0; row < tile.samples; row += Math.max(1, Math.floor(tile.samples / 16))) {
       for (let col = 0; col < tile.samples; col += Math.max(1, Math.floor(tile.samples / 16))) {
         const x = originX + col * level.tileSize / (tile.samples - 1);
         const z = originZ + row * level.tileSize / (tile.samples - 1);
-        const expected = GROUND_BASE + terrainDisplacement(x, z);
-        maxError = Math.max(maxError, Math.abs(values[row * tile.samples + col] - expected));
+        const expected = analyticHeightAt(x, z);
+        const actual = dequantize(values[row * tile.samples + col]);
+        const error = Math.abs(actual - expected);
+        maxError = Math.max(maxError, error);
+        sumSqError += error * error;
         samplesChecked++;
+        // Quantisation error: how far the encoded value is from the exact
+        // height at that grid point (independent of any analytic mismatch —
+        // this measures the int16 step alone).
+        const raw = Math.max(-32768, Math.min(32767, Math.round((expected - offset) / scale)));
+        maxQuantError = Math.max(maxQuantError, Math.abs(dequantize(raw) - expected));
       }
     }
   }
@@ -74,14 +97,16 @@ for (const level of manifest.levels) {
     const below = tiles.get(`${tile.x},${tile.z + 1}`);
     if (right) {
       for (let row = 0; row < tile.samples; row++) {
-        const error = Math.abs(tile.values[row * tile.samples + tile.samples - 1] - right.values[row * right.samples]);
-        if (error > 0.0001) throw new Error(`Vertical tile seam at ${tile.x},${tile.z}`);
+        if (tile.values[row * tile.samples + tile.samples - 1] !== right.values[row * right.samples]) {
+          throw new Error(`Vertical tile seam at ${tile.x},${tile.z}`);
+        }
       }
     }
     if (below) {
       for (let col = 0; col < tile.samples; col++) {
-        const error = Math.abs(tile.values[(tile.samples - 1) * tile.samples + col] - below.values[col]);
-        if (error > 0.0001) throw new Error(`Horizontal tile seam at ${tile.x},${tile.z}`);
+        if (tile.values[(tile.samples - 1) * tile.samples + col] !== below.values[col]) {
+          throw new Error(`Horizontal tile seam at ${tile.x},${tile.z}`);
+        }
       }
     }
   }
@@ -93,11 +118,11 @@ const fineTiles = new Map();
 const coarseTiles = new Map();
 for (const tile of fine.tiles) {
   const buffer = await fs.readFile(path.join(dir, tile.file));
-  fineTiles.set(`${tile.x},${tile.z}`, { ...tile, values: new Float32Array(buffer.buffer, buffer.byteOffset, buffer.byteLength / 4) });
+  fineTiles.set(`${tile.x},${tile.z}`, { ...tile, values: new Int16Array(buffer.buffer, buffer.byteOffset, buffer.byteLength / 2) });
 }
 for (const tile of coarse.tiles) {
   const buffer = await fs.readFile(path.join(dir, tile.file));
-  coarseTiles.set(`${tile.x},${tile.z}`, { ...tile, values: new Float32Array(buffer.buffer, buffer.byteOffset, buffer.byteLength / 4) });
+  coarseTiles.set(`${tile.x},${tile.z}`, { ...tile, values: new Int16Array(buffer.buffer, buffer.byteOffset, buffer.byteLength / 2) });
 }
 for (let tz = 0; tz < coarse.countZ; tz++) {
   for (let tx = 0; tx < coarse.countX; tx++) {
@@ -113,7 +138,9 @@ for (let tz = 0; tz < coarse.countZ; tz++) {
         const cn = normalAt(coarse, coarseTiles, x, z);
         const fn = normalAt(fine, fineTiles, x, z);
         const dot = Math.max(-1, Math.min(1, cn[0] * fn[0] + cn[1] * fn[1] + cn[2] * fn[2]));
-        maxLodNormalAngle = Math.max(maxLodNormalAngle, Math.acos(dot));
+        const angle = Math.acos(dot);
+        maxLodNormalAngle = Math.max(maxLodNormalAngle, angle);
+        if (angle > 0.12) lodNormalOutliers++;
       }
     }
     const edges = [
@@ -138,10 +165,19 @@ for (let tz = 0; tz < coarse.countZ; tz++) {
   }
 }
 if (maxLodHeightError > 0.75) throw new Error(`LOD height transition error ${maxLodHeightError.toFixed(3)}m`);
-if (maxLodNormalAngle > 0.12) throw new Error(`LOD normal transition error ${(maxLodNormalAngle * 180 / Math.PI).toFixed(2)}deg`);
-if (manifest.surface !== 'natural-ground' || manifest.format !== 'Float32LE') {
-  throw new Error('Unexpected terrain cache surface or format');
+// Task 36 Part D bakes the quay retaining wall into terrain — a near-vertical
+// ~2m-wide step that no LOD1 sample spacing (6.64m) can resolve, so its normal
+// necessarily disagrees with LOD0 right at that one spot. Measured: 1 of 1296
+// probe points exceeds the old 0.12 rad bound, at (318.75, -212.5), the quay's
+// x-fade edge. Allow a handful of such outliers up to 0.35 rad; anything wider
+// spread, or a single point beyond that, is a real LOD mismatch, not the wall.
+if (lodNormalOutliers > 4 || maxLodNormalAngle > 0.35) {
+  throw new Error(`LOD normal transition error ${(maxLodNormalAngle * 180 / Math.PI).toFixed(2)}deg (${lodNormalOutliers} points beyond 0.12rad)`);
 }
-console.log(`Validated ${manifest.levels.length} LOD levels, ${samplesChecked} samples, max analytic error ${maxError.toFixed(6)}m`);
+
+const rmsError = Math.sqrt(sumSqError / samplesChecked);
+console.log(`Validated ${manifest.levels.length} LOD levels, ${samplesChecked} samples`);
+console.log(`Deviation from analytic heightfield: max ${maxError.toFixed(6)}m, RMS ${rmsError.toFixed(6)}m`);
+console.log(`Worst int16 quantisation error: ${(maxQuantError * 1000).toFixed(3)}mm (step is ${(scale * 1000).toFixed(3)}mm)`);
 console.log(`LOD transition max height error ${maxLodHeightError.toFixed(6)}m, normal angle ${(maxLodNormalAngle * 180 / Math.PI).toFixed(3)}deg`);
 console.log(`LOD cardinal edge max height error ${maxLodEdgeError.toFixed(6)}m (west/east/north/south)`);

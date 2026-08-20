@@ -20,6 +20,7 @@ import {
   getTerrainTiles,
   isTerrainCacheLoaded,
   reloadTerrainCache,
+  dequantizeHeight,
 } from './terrain-surface.js';
 import { composeAt } from './instancing.js';
 import { createBucketGrid } from './buckets.js';
@@ -117,13 +118,15 @@ export function createEnvironment(scene) {
   createDistantHills(env);
   const boundaries = createBoundaries(env, SCATTER, getGroundHeight);
   let roadCorridors = null;
-  const grass = createGrassRing(env);
   let parcelPreview = null;
 
   scene.add(env);
   return {
     group: env,
     reloadTerrain: () => terrain.reload(),
+    // Task 37: the sculpt tools mutate tile data in terrain-surface.js's
+    // cache directly, then call this to rebuild just the affected meshes.
+    rebuildTerrainTiles: (lod0Keys, lod1Keys) => terrain.rebuildTiles(lod0Keys, lod1Keys),
     toggleParcelPreview() {
       if (parcelPreview) {
         parcelPreview.visible = !parcelPreview.visible;
@@ -139,7 +142,6 @@ export function createEnvironment(scene) {
     // quadtree.
     update(carPosition) {
       terrain.update(carPosition);
-      grass.update(carPosition);
       treeGrid.update(carPosition, { max: LOD.MID });
       bushGrid.update(carPosition, { max: LOD.MID });
       // Card foliage is deliberately excluded from NEAR — its flatness reads
@@ -349,6 +351,9 @@ function createTerrain(group) {
   console.timeEnd('createTerrain');
   return {
     update: (carPosition) => terrainState.update(carPosition),
+    // No-op on the analytic fallback mesh (pre-task-36 / cache load failure):
+    // there's nothing addressable to rebuild, editing isn't possible there.
+    rebuildTiles: (lod0Keys, lod1Keys) => terrainState.rebuildTiles?.(lod0Keys, lod1Keys),
     async reload() {
       if (!await reloadTerrainCache()) return false;
       if (fallbackMesh) {
@@ -392,12 +397,12 @@ function createCachedTerrain(group, material) {
     if (item.tile.x < 3) {
       const mesh = createTerrainStitch(item.tile, 'east', material);
       group.add(mesh);
-      stitches.push({ mesh, parent: item });
+      stitches.push({ mesh, parent: item, edge: 'east' });
     }
     if (item.tile.z < 3) {
       const mesh = createTerrainStitch(item.tile, 'south', material);
       group.add(mesh);
-      stitches.push({ mesh, parent: item });
+      stitches.push({ mesh, parent: item, edge: 'south' });
     }
   }
   const update = (carPosition) => {
@@ -414,8 +419,42 @@ function createCachedTerrain(group, material) {
       item.mesh.visible = nearParents.has(parent);
     }
   };
+  // Task 37 Part C: after a sculpt edit mutates a tile's Int16Array in place
+  // (terrain-surface.js's cache is the source both this and the editor read),
+  // only the touched tile's mesh — not the whole map — needs rebuilding.
+  // `dispose()` above is the wrong hammer for that; this is the narrow one.
+  // lod0Keys/lod1Keys are Sets of "tx,tz" strings.
+  function rebuildTiles(lod0Keys, lod1Keys) {
+    for (const item of near) {
+      if (!lod0Keys.has(`${item.tile.x},${item.tile.z}`)) continue;
+      item.mesh.geometry.dispose();
+      group.remove(item.mesh);
+      item.mesh = createTerrainTile(item.tile, material, 425);
+      group.add(item.mesh);
+    }
+    for (const item of coarse) {
+      if (!lod1Keys.has(`${item.tile.x},${item.tile.z}`)) continue;
+      item.mesh.geometry.dispose();
+      group.remove(item.mesh);
+      item.mesh = createTerrainTile(item.tile, material, 850);
+      group.add(item.mesh);
+    }
+    for (const stitch of stitches) {
+      if (!lod1Keys.has(`${stitch.parent.tile.x},${stitch.parent.tile.z}`)) continue;
+      stitch.mesh.geometry.dispose();
+      group.remove(stitch.mesh);
+      stitch.mesh = createTerrainStitch(stitch.parent.tile, stitch.edge, material);
+      stitch.mesh.visible = stitch.parent.mesh.visible;
+      group.add(stitch.mesh);
+    }
+    // update() runs every frame regardless of editor mode (main.js calls it
+    // unconditionally), so any stale visibility on the freshly-built meshes
+    // corrects itself on the very next frame — no need to reapply it here.
+  }
+
   return {
     update,
+    rebuildTiles,
     dispose() {
       for (const item of [...near, ...coarse]) {
         item.mesh.geometry.dispose();
@@ -449,17 +488,17 @@ function createTerrainStitch(tile, edge, material) {
     const a = i;
     const b = i + 1;
     const edgeA = edge === 'east'
-      ? [originX + size, originZ + i * step, tile.values[i * samples + samples - 1]]
-      : [originX + i * step, originZ + size, tile.values[(samples - 1) * samples + i]];
+      ? [originX + size, originZ + i * step, dequantizeHeight(tile.values[i * samples + samples - 1])]
+      : [originX + i * step, originZ + size, dequantizeHeight(tile.values[(samples - 1) * samples + i])];
     const edgeB = edge === 'east'
-      ? [originX + size, originZ + (i + 1) * step, tile.values[(i + 1) * samples + samples - 1]]
-      : [originX + (i + 1) * step, originZ + size, tile.values[(samples - 1) * samples + i + 1]];
+      ? [originX + size, originZ + (i + 1) * step, dequantizeHeight(tile.values[(i + 1) * samples + samples - 1])]
+      : [originX + (i + 1) * step, originZ + size, dequantizeHeight(tile.values[(samples - 1) * samples + i + 1])];
     const innerA = edge === 'east'
-      ? [edgeA[0] - width, edgeA[1], tile.values[a * samples + samples - 2]]
-      : [edgeA[0], edgeA[1] - width, tile.values[(samples - 2) * samples + a]];
+      ? [edgeA[0] - width, edgeA[1], dequantizeHeight(tile.values[a * samples + samples - 2])]
+      : [edgeA[0], edgeA[1] - width, dequantizeHeight(tile.values[(samples - 2) * samples + a])];
     const innerB = edge === 'east'
-      ? [edgeB[0] - width, edgeB[1], tile.values[b * samples + samples - 2]]
-      : [edgeB[0], edgeB[1] - width, tile.values[(samples - 2) * samples + b]];
+      ? [edgeB[0] - width, edgeB[1], dequantizeHeight(tile.values[b * samples + samples - 2])]
+      : [edgeB[0], edgeB[1] - width, dequantizeHeight(tile.values[(samples - 2) * samples + b])];
     const base = positions.length / 3;
     addVertex(...edgeA);
     addVertex(...edgeB);
@@ -487,16 +526,17 @@ function createTerrainTile(tile, material, size) {
   const positions = geo.attributes.position.array;
   const colors = new Float32Array(tile.values.length * 3);
   for (let i = 0; i < tile.values.length; i++) {
-    positions[i * 3 + 1] = tile.values[i] - GROUND_BASE;
+    const height = dequantizeHeight(tile.values[i]);
+    positions[i * 3 + 1] = height - GROUND_BASE;
     const col = i % tile.samples;
     const row = (i / tile.samples) | 0;
     const x = -1700 + tile.x * size + (col / segments) * size;
     const z = -1700 + tile.z * size + (row / segments) * size;
-    const left = tile.values[row * tile.samples + Math.max(0, col - 1)];
-    const right = tile.values[row * tile.samples + Math.min(segments, col + 1)];
-    const above = tile.values[Math.max(0, row - 1) * tile.samples + col];
-    const below = tile.values[Math.min(segments, row + 1) * tile.samples + col];
-    const tint = groundTint(x, z, tile.values[i] - GROUND_BASE, right - left, below - above, riverDistance(x, z));
+    const left = dequantizeHeight(tile.values[row * tile.samples + Math.max(0, col - 1)]);
+    const right = dequantizeHeight(tile.values[row * tile.samples + Math.min(segments, col + 1)]);
+    const above = dequantizeHeight(tile.values[Math.max(0, row - 1) * tile.samples + col]);
+    const below = dequantizeHeight(tile.values[Math.min(segments, row + 1) * tile.samples + col]);
+    const tint = groundTint(x, z, height - GROUND_BASE, right - left, below - above, riverDistance(x, z));
     tint.toArray(colors, i * 3);
   }
 
@@ -669,15 +709,9 @@ function createCountrysideTrees(group) {
   return { treeGrid, bushGrid };
 }
 
-// ── Near-field grass ring ────────────────────────────────────────────────────
-// Dense alpha-carded grass tufts that only exist within GRASS_RADIUS of the
-// car. Instances that fall too far behind are recycled to fresh spots near the
-// car (checked a slice per frame), so the immediate frame is always lush while
-// the far field stays bare — the fog and distance hide the transition.
-const GRASS_COUNT = 3000;
-const GRASS_RADIUS = 70;
-const GRASS_CHECKS_PER_FRAME = 120;
-
+// Shared crossed-quad geometry used by the card foliage below (trees, bushes,
+// crop rows) — a cheap two-triangle-pair billboard shape reused across every
+// alpha-carded scatter layer.
 function grassTuftGeometry() {
   // Two crossed vertical quads, base on the origin, 1×1 before scaling.
   const positions = new Float32Array([
@@ -692,82 +726,6 @@ function grassTuftGeometry() {
   geo.setIndex(indices);
   geo.computeVertexNormals();
   return geo;
-}
-
-function createGrassRing(group) {
-  const mat = new THREE.MeshStandardMaterial({
-    map: createGrassBladeTexture(),
-    alphaTest: 0.4,
-    side: THREE.DoubleSide,
-    roughness: 0.9,
-    metalness: 0.0,
-  });
-  const mesh = new THREE.InstancedMesh(grassTuftGeometry(), mat, GRASS_COUNT);
-  mesh.receiveShadow = true;
-  mesh.frustumCulled = false; // instances span the whole ring; skip the box test
-  group.add(mesh);
-
-  // Track instance XZ so recycling checks don't have to decompose matrices.
-  const px = new Float32Array(GRASS_COUNT);
-  const pz = new Float32Array(GRASS_COUNT);
-  let seeded = false;
-  let cursor = 0;
-
-  function placeInstance(i, cx, cz) {
-    // A few attempts to land off the tarmac and out of the river; keep the old
-    // spot on failure (it gets rechecked next round).
-    for (let a = 0; a < 4; a++) {
-      const ang = Math.random() * Math.PI * 2;
-      const r = 3 + Math.sqrt(Math.random()) * (GRASS_RADIUS - 3);
-      const x = cx + Math.cos(ang) * r;
-      const z = cz + Math.sin(ang) * r;
-      if (distanceToNetwork(x, z) < 0.8) continue;
-      if (riverDistance(x, z) < riverHalfWidth(x) + 4) continue;
-      if (quayWeight(x, z) > 0.25) continue; // no meadow tufts on the paved quayside
-
-      const s = 0.5 + Math.random() * 0.9;
-      composeAt(mesh, i, x, getGroundHeight(x, z) - 0.02, z, Math.random() * Math.PI, s, s * (0.6 + Math.random() * 0.5), s);
-      // Tint: meadow greens with the odd sun-dried straw tuft.
-      const straw = Math.random() < 0.15;
-      mesh.setColorAt(i, _color.setHex(straw ? 0xb5a05a : 0x6a9a4a).offsetHSL(0, 0, (Math.random() - 0.5) * 0.08));
-      px[i] = x;
-      pz[i] = z;
-      return true;
-    }
-    return false;
-  }
-
-  return {
-    update(carPosition) {
-      const cx = carPosition.x;
-      const cz = carPosition.z;
-
-      if (!seeded) {
-        // First frame: scatter the whole ring around wherever the car starts.
-        for (let i = 0; i < GRASS_COUNT; i++) placeInstance(i, cx, cz);
-        seeded = true;
-        mesh.instanceMatrix.needsUpdate = true;
-        if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-        return;
-      }
-
-      // Round-robin slice: recycle any instance that has fallen behind.
-      let moved = false;
-      for (let n = 0; n < GRASS_CHECKS_PER_FRAME; n++) {
-        const i = cursor;
-        cursor = (cursor + 1) % GRASS_COUNT;
-        const dx = px[i] - cx;
-        const dz = pz[i] - cz;
-        if (dx * dx + dz * dz > (GRASS_RADIUS + 10) * (GRASS_RADIUS + 10)) {
-          if (placeInstance(i, cx, cz)) moved = true;
-        }
-      }
-      if (moved) {
-        mesh.instanceMatrix.needsUpdate = true;
-        if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-      }
-    },
-  };
 }
 
 // ── Flat card foliage — cheap mass greenery ──────────────────────────────────

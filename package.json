@@ -13,8 +13,8 @@
     "check:roads": "node scripts/bake-roads.mjs && node scripts/render-roads.mjs && node scripts/check-gradient.mjs",
     "check-terrain": "node scripts/check-terrain-cache.mjs",
     "check-terrain:regen": "node scripts/check-terrain-regeneration.mjs",
-    "dev": "node scripts/bake-roads.mjs && node scripts/bake-bridge.mjs && node scripts/bake-terrain.mjs && vite",
-    "build": "node scripts/bake-roads.mjs && node scripts/bake-bridge.mjs && node scripts/bake-terrain.mjs && vite build",
+    "dev": "node scripts/bake-roads.mjs && node scripts/bake-bridge.mjs && vite",
+    "build": "node scripts/bake-roads.mjs && node scripts/bake-bridge.mjs && vite build",
     "preview": "vite preview"
   },
   "dependencies": {

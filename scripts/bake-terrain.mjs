@@ -1,33 +1,40 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import crypto from 'node:crypto';
 import fsSync from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { terrainDisplacement, GROUND_BASE } from '../src/heightfield.js';
+import { terrainDisplacement, GROUND_BASE, quayWeight, QUAY_Y } from '../src/heightfield.js';
+import { checksum } from './terrain-checksum.mjs';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const outputDir = path.join(root, 'public', 'terrain');
 const bounds = { minX: -1700, maxX: 1700, minZ: -1700, maxZ: 1700 };
 const settings = [
-  { lod: 0, tileSize: 425, samples: 129 },
-  { lod: 1, tileSize: 850, samples: 65 },
+  { lod: 0, tileSize: 425, samples: 257 },  // 1.660 m/sample
+  { lod: 1, tileSize: 850, samples: 129 },  // 6.64 m/sample
 ];
 
-function checksum(buffer) {
-  return crypto.createHash('sha256').update(buffer).digest('hex');
-}
+// Terrain becomes authored, committed data as of task 36 — this script is now
+// an explicit, rarely-run generator, not something `npm run dev`/`build` calls.
+// Fixed encoding range: the measured world span is -31.0..155.9m. Pinning this
+// rather than deriving it from the actual min/max at bake time means the
+// encoding never changes when the terrain is edited (task 37), so committed
+// tiles don't churn just because a sculpt pushed the extremes a little.
+const HEIGHT_MIN = -80;
+const HEIGHT_MAX = 260;   // 340 m span -> 5.19 mm per int16 step
+const INT16_MIN = -32768;
+const INT16_MAX = 32767;
+const SCALE = (HEIGHT_MAX - HEIGHT_MIN) / (INT16_MAX - INT16_MIN);
+const OFFSET = HEIGHT_MIN - INT16_MIN * SCALE;
+const FORMAT = 2; // bump whenever the encoding/layout changes; checked instead of a source hash
 
-function sourceHash() {
-  return crypto.createHash('sha256')
-    .update(requireSource(), 'utf8')
-    .digest('hex');
-}
-
-function requireSource() {
-  return fsSync.readFileSync(path.join(root, 'src', 'heightfield.js'), 'utf8');
+function quantize(height) {
+  const raw = Math.round((height - OFFSET) / SCALE);
+  return Math.max(INT16_MIN, Math.min(INT16_MAX, raw));
 }
 
 await fs.mkdir(outputDir, { recursive: true });
+
+const fromAnalytic = process.argv.includes('--from-analytic');
 const rectArg = process.argv.find((arg) => arg.startsWith('--rect='));
 const editRect = rectArg
   ? rectArg.slice('--rect='.length).split(',').map(Number)
@@ -41,6 +48,21 @@ try {
   previousManifest = JSON.parse(fsSync.readFileSync(path.join(outputDir, 'manifest.json'), 'utf8'));
 } catch {}
 
+if (!fromAnalytic) {
+  console.error(
+    'Refusing to run: terrain is committed, editable data (task 36) — this would ' +
+    'overwrite it from the analytic heightfield and throw away any hand edits.',
+  );
+  if (previousManifest) {
+    const tileCount = previousManifest.levels.reduce((n, level) => n + level.tiles.length, 0);
+    console.error(`Would overwrite ${tileCount} committed tiles under ${path.relative(root, outputDir)}.`);
+  } else {
+    console.error(`No committed manifest found at ${path.relative(root, outputDir)} — this would create the initial bake.`);
+  }
+  console.error('Pass --from-analytic to proceed anyway (DESTRUCTIVE): npm run bake:terrain -- --from-analytic');
+  process.exit(1);
+}
+
 function shouldBake(setting, tx, tz) {
   if (!editRect || !previousManifest) return true;
   const step = setting.tileSize / (setting.samples - 1);
@@ -53,23 +75,28 @@ function shouldBake(setting, tx, tz) {
     tileMaxZ >= expanded[1] && tileMinZ <= expanded[3];
 }
 
+function heightAt(x, z) {
+  const natural = GROUND_BASE + terrainDisplacement(x, z);
+  const weight = quayWeight(x, z);
+  return weight > 0 ? natural * (1 - weight) + QUAY_Y * weight : natural;
+}
+
 async function bakeTile(setting, tx, tz) {
-  const values = new Float32Array(setting.samples * setting.samples);
+  const values = new Int16Array(setting.samples * setting.samples);
   for (let row = 0; row < setting.samples; row++) {
     const z = bounds.minZ + (tz + row / (setting.samples - 1)) * setting.tileSize;
     for (let col = 0; col < setting.samples; col++) {
       const x = bounds.minX + (tx + col / (setting.samples - 1)) * setting.tileSize;
-      values[row * setting.samples + col] = GROUND_BASE + terrainDisplacement(x, z);
+      values[row * setting.samples + col] = quantize(heightAt(x, z));
     }
   }
   const buffer = Buffer.from(values.buffer);
-  const file = `lod-${setting.lod}-${tx}-${tz}.f32`;
+  const file = `lod-${setting.lod}-${tx}-${tz}.i16`;
   await fs.writeFile(path.join(outputDir, file), buffer);
   return { x: tx, z: tz, samples: setting.samples, file, bytes: buffer.byteLength, sha256: checksum(buffer) };
 }
 
 const levels = [];
-const heightfieldHash = sourceHash();
 for (const setting of settings) {
   const countX = (bounds.maxX - bounds.minX) / setting.tileSize;
   const countZ = (bounds.maxZ - bounds.minZ) / setting.tileSize;
@@ -89,11 +116,11 @@ for (const setting of settings) {
 const manifest = {
   version: 1,
   surface: 'natural-ground',
-  format: 'Float32LE',
+  format: FORMAT,
+  heightMin: HEIGHT_MIN,
+  heightMax: HEIGHT_MAX,
   bounds,
   levels,
-  source: { file: 'src/heightfield.js', sha256: heightfieldHash },
 };
 await fs.writeFile(path.join(outputDir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
-await fs.writeFile(path.join(root, 'src', 'terrain-source-hash.js'), `export const TERRAIN_SOURCE_HASH = '${heightfieldHash}';\n`);
 console.log(`Baked ${levels.reduce((n, level) => n + level.tiles.length, 0)} terrain tiles to ${path.relative(root, outputDir)}`);
