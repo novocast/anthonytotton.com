@@ -1,8 +1,6 @@
 import * as THREE from 'three';
 import roadData from './roads.data.json';
 import {
-  createRoadTexture,
-  createRoadBumpTexture,
   createBuildingTexture,
   createGlassFacadeTexture,
   createGlassRoughnessTexture,
@@ -11,7 +9,6 @@ import {
 } from './textures.js';
 import { SUN_POSITION } from './skybox.js';
 import { getSkyEnvMap } from './skyenv.js';
-import { applyCloudShadow } from './cloudshadow.js';
 import {
   terrainHeight,
   groundHeight,
@@ -40,8 +37,18 @@ const _color = new THREE.Color();
 // Small lift so the tarmac sits just above the terrain surface it follows,
 // rather than z-fighting with it. Exported so the car (main.js) can ride on
 // TOP of the tarmac instead of sinking into it by this amount.
-export const ROAD_LIFT = 0.06;
-const TILE = 16; // world units of road covered by one texture repeat (length)
+//
+// Was 0.06 before task 41. Terrain now carries every road's own corridor
+// profile (scripts/road-corridor.mjs, baked into public/terrain), so the
+// ribbon's heightFn(x, z) — getGroundHeight, i.e. the baked terrain itself —
+// already returns (within int16 quantisation, <=5.19mm, and the 1.66m sample
+// grid's bilinear filtering) the same height the ribbon draws. 0.06 was
+// covering a real, visible gap between an unrelated analytic terrain and the
+// road; now it only needs to clear quantisation/interpolation noise, so it
+// shrinks to 0.02 rather than disappearing (kept nonzero: it still exists to
+// prevent z-fighting, which needs *some* margin regardless of how good the
+// match is).
+export const ROAD_LIFT = 0.02;
 
 // ── Deck vs. ground: which height function a road (and its furniture) rides ──
 // Task 15 fix. Every road vertex used to be dropped onto terrainHeight(x, z)
@@ -253,121 +260,27 @@ function densify(points, maxStep = 3) {
   return out;
 }
 
-// ── Ribbon mesh: a flat strip of the given width following a centreline ──────
-function buildRoadRibbon(centreline, width, texture, bumpTexture, heightFn) {
-  const points = densify(centreline);
-  const half = width / 2;
-  const positions = [];
-  const uvs = [];
-  const indices = [];
-  let cumLen = 0;
+// Task 42: the tarmac ribbon mesh (buildRoadRibbon) is deleted. The
+// carriageway is now painted into the surface layer at bake time
+// (scripts/bake-road-surface.mjs, from this same road-style data) instead of
+// being drawn as a per-road strip of geometry — see the task doc for why
+// (junction overlap, 76 duplicate GPU texture uploads) and for what heights
+// this module still needs to compute for other things that DO stay geometry
+// (roundabout islands, laybys, the avenue median).
 
-  for (let i = 0; i < points.length; i++) {
-    const [x, z] = points[i];
+// Per-class road properties — moved to src/road-style.js (task 41) so the
+// terrain corridor bake (scripts/bake-terrain.mjs) can read pavement/shoulder
+// widths without importing three.js. Re-exported here unchanged so every
+// existing import of ROAD_STYLE/styleFor from './roads.js' keeps working.
+export { ROAD_STYLE, styleFor } from './road-style.js';
+import { ROAD_STYLE, styleFor } from './road-style.js';
 
-    // Tangent from neighbouring points (averaged at interior vertices).
-    const prev = points[i - 1] || points[i];
-    const next = points[i + 1] || points[i];
-    let tx = next[0] - prev[0];
-    let tz = next[1] - prev[1];
-    const tl = Math.hypot(tx, tz) || 1;
-    tx /= tl;
-    tz /= tl;
-
-    // Left normal (perpendicular, pointing +90°).
-    const nx = -tz;
-    const nz = tx;
-
-    if (i > 0) {
-      cumLen += Math.hypot(x - points[i - 1][0], z - points[i - 1][1]);
-    }
-    const v = cumLen / TILE;
-
-    // Left then right vertex of this cross-section, each dropped onto the
-    // terrain so the ribbon follows the contour (and banks with side slopes).
-    // heightFn is terrainHeight for a genuine bridge crossing, groundHeight
-    // for everything else — see heightFnFor() above.
-    const lx = x + nx * half;
-    const lz = z + nz * half;
-    const rx = x - nx * half;
-    const rz = z - nz * half;
-    positions.push(lx, heightFn(lx, lz) + ROAD_LIFT, lz);
-    uvs.push(0, v);
-    positions.push(rx, heightFn(rx, rz) + ROAD_LIFT, rz);
-    uvs.push(1, v);
-
-    if (i > 0) {
-      const b = (i - 1) * 2; // base index of previous cross-section
-      // Wound so the face normal points +Y (up), toward the sun.
-      indices.push(b, b + 2, b + 1, b + 1, b + 2, b + 3);
-    }
-  }
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  geo.setIndex(indices);
-  geo.computeVertexNormals();
-
-  const mat = new THREE.MeshStandardMaterial({
-    map: texture,
-    bumpMap: bumpTexture,
-    bumpScale: 0.9, // aggregate relief the low sun can rake across
-    roughness: 0.85,
-    metalness: 0.0,
-    polygonOffset: true, // keep overlapping roads from z-fighting at crossings
-    polygonOffsetFactor: -1,
-    polygonOffsetUnits: -1,
-  });
-
-  // The road is a large bright surface; leaving it unshadowed would make it
-  // float above a darkened field it crosses. buildRoadRibbon creates a new
-  // material per road (task 32 hasn't landed to share one), so this runs
-  // ~22 times producing 22 programs sharing one customProgramCacheKey — the
-  // task 26 spec calls that acceptable.
-  applyCloudShadow(mat);
-
-  const mesh = new THREE.Mesh(geo, mat);
-  mesh.receiveShadow = true;
-  return mesh;
-}
-
-// Per-class road properties. Everything that used to branch on road.width
-// branches on road.class instead — see documentation/tasks/08-road-classes.md.
-export const ROAD_STYLE = {
-  arterial: { pavement: false, shoulder: true, lamps: false, frontages: false, boundary: 'armco', offset: 5.5, collide: 'hard' },
-  street: { pavement: true, shoulder: false, lamps: true, frontages: true, boundary: 'railing', offset: 4, collide: 'soft' },
-  lane: { pavement: false, shoulder: true, lamps: false, frontages: false, boundary: 'hedge', offset: 4.2, collide: 'soft' },
-  ridge: { pavement: false, shoulder: true, lamps: false, frontages: false, boundary: 'wall', offset: 3.6, collide: 'soft' },
-  quay: { pavement: true, shoulder: false, lamps: true, frontages: true, boundary: 'quayrail', offset: 4.5, collide: 'hard' },
-  country_road: { pavement: false, shoulder: true, laybys: true, lamps: false, frontages: false, boundary: 'hedge', offset: 4.2, collide: 'soft' },
-  town_road: { pavement: true, shoulder: false, lamps: true, frontages: true, boundary: 'railing', offset: 4, collide: 'soft' },
-  town_dual_carriageway: { pavement: true, shoulder: false, lamps: true, frontages: false, boundary: 'armco', offset: 6, collide: 'hard' },
-  town_avenue: { pavement: true, pavementWidth: 3.6, median: true, lampSpacing: 30, shoulder: false, lamps: true, frontages: true, boundary: 'railing', offset: 5, collide: 'soft' },
-  quay_road: { pavement: true, shoulder: false, lamps: true, frontages: true, boundary: 'quayrail', offset: 4.5, collide: 'hard' },
-  bridge_road: { pavement: false, shoulder: false, lamps: true, frontages: false, boundary: 'armco', offset: 5.5, collide: 'hard' },
-  ridge_road: { pavement: false, shoulder: true, lamps: false, frontages: false, boundary: 'wall', offset: 3.6, collide: 'soft' },
-  industrial_road: { pavement: true, shoulder: false, lamps: true, frontages: false, boundary: 'armco', offset: 5, collide: 'hard' },
-  roundabout: { pavement: true, shoulder: false, lamps: true, frontages: false, boundary: 'railing', offset: 7, collide: 'hard' },
-};
-
-// Roads baked before data-class existed have no class — treat as lane.
-export function styleFor(road) {
-  return ROAD_STYLE[road.type] || ROAD_STYLE[road.class] || ROAD_STYLE.lane;
-}
-
+// PAVEMENT_W/CURB_H used to size the pavement ribbon mesh too (task 42
+// deleted it — pavement is now paint, scripts/bake-road-surface.mjs). Both
+// stay: PAVEMENT_W still sizes the lamp-post offset and the avenue median
+// below, CURB_H still lifts the median above the (now-painted) tarmac.
 const PAVEMENT_W = 3.2;   // width of the sidewalk each side
 const CURB_H = 0.16;      // how far the pavement sits above the tarmac
-
-const pavementMat = new THREE.MeshStandardMaterial({
-  color: 0x9a9a9a,
-  roughness: 0.95,
-  metalness: 0.0,
-  polygonOffset: true,
-  polygonOffsetFactor: -1,
-  polygonOffsetUnits: -1,
-});
-applyCloudShadow(pavementMat);
 
 const avenueMedianMat = new THREE.MeshStandardMaterial({
   color: 0x647052,
@@ -419,29 +332,17 @@ function buildFlankRibbon(centreline, offset, width, lift, material, heightFn) {
   return mesh;
 }
 
-// Build a raised pavement down each side of a built-up street.
-function addPavements(group, road, heightFn) {
-  const width = styleFor(road).pavementWidth ?? PAVEMENT_W;
-  const offset = road.width / 2 + width / 2;
-  for (const side of [1, -1]) {
-    group.add(buildFlankRibbon(road.points, side * offset, width, CURB_H, pavementMat, heightFn));
-  }
-}
-
 function addAvenueMedian(group, road, heightFn) {
   group.add(buildFlankRibbon(road.points, 0, 2.4, CURB_H + 0.04, avenueMedianMat, heightFn));
 }
 
-// Gravel/dirt shoulder for country lanes: a narrow strip just above the grass
-// (below the tarmac) so the road edge grades tarmac → gravel → verge instead of
-// a razor line into grass.
-const SHOULDER_W = 2.0;
-const shoulderMat = new THREE.MeshStandardMaterial({
-  color: 0x6a5f52,
-  roughness: 1.0,
-  metalness: 0.0,
-});
-applyCloudShadow(shoulderMat);
+// Task 42 explicit scope-down: pavements and gravel shoulders are now paint
+// (scripts/bake-road-surface.mjs paints 'pavement'/'gravel' at these same
+// widths — PAVEMENT_W above, SHOULDER_W was 2.0 — from the same
+// style.pavement/style.shoulder flags). addPavements/addShoulders and their
+// flat ribbon materials are deleted; only the avenue median (a genuinely
+// raised 3D strip, not a flat surface identity) and laybys/roundabout
+// islands below stay as geometry — see the task doc for why.
 
 const laybyMat = new THREE.MeshStandardMaterial({
   color: 0x454247,
@@ -451,13 +352,6 @@ const laybyMat = new THREE.MeshStandardMaterial({
   polygonOffsetFactor: -1,
   polygonOffsetUnits: -1,
 });
-
-function addShoulders(group, road, heightFn) {
-  const offset = road.width / 2 + SHOULDER_W / 2;
-  for (const side of [1, -1]) {
-    group.add(buildFlankRibbon(road.points, side * offset, SHOULDER_W, 0.01, shoulderMat, heightFn));
-  }
-}
 
 function addLaybys(group, road, heightFn) {
   walkRoadSides(road, 112, (x, z, nx, nz, along) => {
@@ -838,6 +732,8 @@ function buildBuildingLayer(group, grid, texes, renderer) {
         mesh.setColorAt(i, _color.setHex(b.colorHex));
       });
       mesh.instanceColor.needsUpdate = true;
+      // Task 40: instance i's building id, same array order as the loop above.
+      mesh.userData.ids = part.list.map((b) => b.id);
       cellGroup.add(mesh);
     }
     const shopfronts = items.filter((building) => building.type === 'retail');
@@ -918,41 +814,28 @@ function createInteriorMaterial(atlas, envMap) {
 
 // ── Public entry point ────────────────────────────────────────────────────────
 /**
- * Build the whole road network (tarmac + street lights + roadside buildings)
- * and add it to the scene.
+ * Build the whole road network (median/layby/roundabout furniture + street
+ * lights + roadside buildings) and add it to the scene. The tarmac itself is
+ * paint (task 42), not built here — see scripts/bake-road-surface.mjs.
  * @param {THREE.WebGLRenderer} renderer  Used to prefilter the shared env map
  *   (see skyenv.js) for the city's glass towers.
  */
 export function buildRoads(scene, renderer) {
   const group = new THREE.Group();
 
-  // Shared road texture; per-mesh UVs carry the tiling so repeat stays (1,1).
-  const roadTex = createRoadTexture();
-  roadTex.repeat.set(1, 1);
-  const roadBump = createRoadBumpTexture();
-  roadBump.repeat.set(1, 1);
-
+  // Task 42: the tarmac ribbon + pavement/shoulder flank meshes are gone —
+  // that surface identity is now paint (scripts/bake-road-surface.mjs bakes
+  // it into public/surface/ from this same road-style data; see the task
+  // doc). What's left here per road is only the genuinely 3D furniture paint
+  // can't represent: the avenue median (a raised strip), laybys (small
+  // scattered pull-ins), and the roundabout island (a raised, curbed circle).
   roadData.roads.forEach((road) => {
-    const tex = roadTex.clone();
-    tex.needsUpdate = true;
-    const bump = roadBump.clone();
-    bump.needsUpdate = true;
     // Deck for a genuine bridge crossing, ground for everything else — see
-    // heightFnFor(). Every road that shares a layer still sits level with
-    // every other road (and the car) on that same layer at crossings/
-    // junctions; a road on the OTHER layer is meant to differ in height here
-    // (that's the fix), not stagger by accident, so ROAD_LIFT alone plus the
-    // material's polygonOffset is still enough to prevent z-fighting within
-    // a layer.
+    // heightFnFor(). Still needed here: these furniture pieces ride the same
+    // layer their road does.
     const heightFn = heightFnFor(road);
-    const ribbon = buildRoadRibbon(road.points, road.width, tex, bump, heightFn);
-    group.add(ribbon);
-
-    // Built-up streets get a raised pavement; country lanes get a gravel shoulder.
     const style = styleFor(road);
-    if (style.pavement) addPavements(group, road, heightFn);
     if (style.median) addAvenueMedian(group, road, heightFn);
-    if (style.shoulder) addShoulders(group, road, heightFn);
     if (style.laybys) addLaybys(group, road, heightFn);
     if (road.type === 'roundabout') addRoundaboutIsland(group, road, heightFn);
   });
@@ -1018,7 +901,14 @@ export function buildRoads(scene, renderer) {
     }
     collectCityBlocks(definedBuildings);
     collectSkyline(definedBuildings, texes.length);
-    DEFINED_CITY_BUILDINGS = Object.freeze(definedBuildings.map((building) => Object.freeze(building)));
+    // Task 40: this array's order was already stable (built once, from
+    // deterministic hash-driven placement, and frozen — see the comment on
+    // DEFINED_CITY_BUILDINGS's declaration above) — array index WAS already a
+    // stable id, it just wasn't written down anywhere. This makes it explicit
+    // and addressable rather than reinventing an id scheme.
+    DEFINED_CITY_BUILDINGS = Object.freeze(definedBuildings.map(
+      (building, index) => Object.freeze({ ...building, id: `building-${index}` }),
+    ));
   }
   const buildingItems = DEFINED_CITY_BUILDINGS.slice();
   PLACED_BUILDINGS = buildingItems;

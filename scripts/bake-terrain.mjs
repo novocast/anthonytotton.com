@@ -4,6 +4,9 @@ import fsSync from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { terrainDisplacement, GROUND_BASE, quayWeight, QUAY_Y } from '../src/heightfield.js';
 import { checksum } from './terrain-checksum.mjs';
+import { buildRoadCorridors } from './road-corridor.mjs';
+import { ROAD_STYLE } from '../src/road-style.js';
+import roadData from '../src/roads.data.json' with { type: 'json' };
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const outputDir = path.join(root, 'public', 'terrain');
@@ -75,10 +78,29 @@ function shouldBake(setting, tx, tz) {
     tileMaxZ >= expanded[1] && tileMinZ <= expanded[3];
 }
 
-function heightAt(x, z) {
+function groundAt(x, z) {
   const natural = GROUND_BASE + terrainDisplacement(x, z);
   const weight = quayWeight(x, z);
   return weight > 0 ? natural * (1 - weight) + QUAY_Y * weight : natural;
+}
+
+// Task 41 — fold every road's corridor into the same baked height, the same
+// way Part D (task 36) folded the quay terrace in: groundAt() stays the
+// "natural" ground (terrain + quay), and buildRoadCorridors() computes, per
+// road, a smoothed longitudinal profile and a flat cross-section blended over
+// it. `--no-roads` skips this (debugging only — the committed terrain is
+// expected to always include it).
+const includeRoads = !process.argv.includes('--no-roads');
+const corridors = includeRoads ? buildRoadCorridors(roadData, ROAD_STYLE, groundAt) : null;
+if (includeRoads) {
+  console.log(`Road corridor bake: ${roadData.roads.length} roads, ${corridors.segmentCount} corridor segments.`);
+}
+
+function heightAt(x, z) {
+  const ground = groundAt(x, z);
+  if (!corridors) return ground;
+  const hit = corridors.sample(x, z);
+  return hit ? ground * (1 - hit.weight) + hit.height * hit.weight : ground;
 }
 
 async function bakeTile(setting, tx, tz) {

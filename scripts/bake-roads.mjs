@@ -168,7 +168,11 @@ function weldEndpoints(roads) {
     }
   });
 
-  const junctions = [...junctionMap.values()].map((j) => ({
+  // Task 40: junctionMap's insertion order is deterministic (roads are walked
+  // in a fixed order, each road's endpoints in a fixed order), so the index
+  // here is already a stable id across bakes — this just writes it down.
+  const junctions = [...junctionMap.values()].map((j, index) => ({
+    id: `junction-${index}`,
     x: round3(j.x),
     z: round3(j.z),
     roads: j.roads,

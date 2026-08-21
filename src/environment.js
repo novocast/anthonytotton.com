@@ -85,10 +85,34 @@ setFarmlandTest((x, z) => (
   Math.hypot(x, z - TOWN_CZ) > 340
 ));
 
-function randomInScatter() {
+// ── Seeded RNG (task 40) ─────────────────────────────────────────────────────
+// mulberry32: a tiny, fast PRNG with a good enough distribution for scatter
+// placement — not cryptographic, the only goal is reproducibility. Every
+// scatter function below (trees, bushes, billboard foliage, crop rows, hay
+// bales, distant hills) takes one of these as an explicit `rng` parameter and
+// calls `rng()` instead of `Math.random()`, so a full page load places every
+// one of the ~11,200 instances in exactly the same spot every time, given the
+// same WORLD_SEED and the same deterministic call order (createEnvironment
+// runs these functions in a fixed sequence — see below).
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return function rng() {
+    a |= 0;
+    a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+// Arbitrary fixed constant — change it to reshuffle every scattered entity at
+// once (a deliberate "new forest" reroll), never as a side effect of an
+// unrelated edit.
+const WORLD_SEED = 20260821;
+
+function randomInScatter(rng) {
   return [
-    SCATTER.minX + Math.random() * (SCATTER.maxX - SCATTER.minX),
-    SCATTER.minZ + Math.random() * (SCATTER.maxZ - SCATTER.minZ),
+    SCATTER.minX + rng() * (SCATTER.maxX - SCATTER.minX),
+    SCATTER.minZ + rng() * (SCATTER.maxZ - SCATTER.minZ),
   ];
 }
 
@@ -116,11 +140,18 @@ function clearOfWorld(x, z, roadClear) {
 export function createEnvironment(scene) {
   const env = new THREE.Group();
 
+  // Task 40: one seeded RNG for the whole scatter pass. createEnvironment runs
+  // exactly once per page load (src/main.js) and these four functions run in
+  // this fixed order every time, so a single shared generator — rather than
+  // one per function — is what makes the *whole* sequence reproducible, not
+  // just each piece in isolation.
+  const rng = mulberry32(WORLD_SEED);
+
   const terrain = createTerrain(env);
-  const { treeGrid, bushGrid } = createCountrysideTrees(env);
-  const { treeGrid: cardTreeGrid, bushGrid: cardBushGrid, cropGrid, baleGrid } = createCardFoliage(env);
+  const { treeGrid, bushGrid } = createCountrysideTrees(env, rng);
+  const { treeGrid: cardTreeGrid, bushGrid: cardBushGrid, cropGrid, baleGrid } = createCardFoliage(env, rng);
   createFarms(env);
-  createDistantHills(env);
+  createDistantHills(env, rng);
   const boundaries = createBoundaries(env, SCATTER, getGroundHeight);
   let roadCorridors = null;
   let parcelPreview = null;
@@ -715,7 +746,7 @@ const _color = new THREE.Color();
 // before task 15, but instances land in per-cell InstancedMeshes (src/buckets.js)
 // instead of one map-wide mesh each, so distance culling can actually drop the
 // far field instead of submitting all 780+700 trees/bushes every frame.
-function createCountrysideTrees(group) {
+function createCountrysideTrees(group, rng) {
   // Unit geometries, scaled per instance. Shared across every cell's meshes.
   const trunkGeo = new THREE.CylinderGeometry(0.12, 0.22, 1, 6);
   trunkGeo.translate(0, 0.5, 0); // base at origin so y-scale = height
@@ -748,12 +779,12 @@ function createCountrysideTrees(group) {
     return Math.min(lo, values.length - 1);
   };
   const boundaryPoint = () => {
-    const edge = boundaryStats.edges[lowerBound(boundaryLengths, Math.random() * boundaryTotal)];
+    const edge = boundaryStats.edges[lowerBound(boundaryLengths, rng() * boundaryTotal)];
     const length = Math.hypot(edge.b[0] - edge.a[0], edge.b[1] - edge.a[1]);
     const tx = (edge.b[0] - edge.a[0]) / length;
     const tz = (edge.b[1] - edge.a[1]) / length;
-    const t = Math.random();
-    const offset = (Math.random() - 0.5) * BOUNDARY_BAND * 2;
+    const t = rng();
+    const offset = (rng() - 0.5) * BOUNDARY_BAND * 2;
     return [
       edge.a[0] + (edge.b[0] - edge.a[0]) * t - tz * offset,
       edge.a[1] + (edge.b[1] - edge.a[1]) * t + tx * offset,
@@ -761,17 +792,17 @@ function createCountrysideTrees(group) {
   };
   const woodlandPoint = () => {
     for (let attempt = 0; attempt < 30; attempt++) {
-      const [x, z] = randomInScatter();
+      const [x, z] = randomInScatter(rng);
       const [i, j] = parcelAt(x, z);
       if (landUseOf(i, j).key === 'woodland') return [x, z];
     }
-    return randomInScatter();
+    return randomInScatter(rng);
   };
   const treePoint = () => {
-    const roll = Math.random();
+    const roll = rng();
     if (roll < TREE_PLACEMENT.boundary && boundaryStats.edges.length) return boundaryPoint();
     if (roll < TREE_PLACEMENT.boundary + TREE_PLACEMENT.copse) return woodlandPoint();
-    return randomInScatter();
+    return randomInScatter(rng);
   };
 
   let placed = 0;
@@ -782,17 +813,20 @@ function createCountrysideTrees(group) {
     if (!clearOfWorld(x, z, 5)) continue;
 
     const ground = getGroundHeight(x, z);
-    const trunkH = 1.8 + Math.random() * 2.5;
-    const cs = 1.5 + Math.random() * 2.2;
+    const trunkH = 1.8 + rng() * 2.5;
+    const cs = 1.5 + rng() * 2.2;
     const cy = ground + trunkH + cs * 0.3;
 
+    // id is stable across reloads because placement is now seeded (see
+    // mulberry32 above) — same seed, same call order, same index every time.
     treeGrid.add(x, z, {
+      id: `tree-${placed}`,
       x, ground, z, trunkH, cs, cy,
-      yawA: Math.random() * Math.PI,
-      yawB: Math.random() * Math.PI,
-      offB: [(Math.random() - 0.5) * cs * 0.7, cs * 0.25, (Math.random() - 0.5) * cs * 0.7],
-      colorA: 0x3a7a2a + Math.floor(Math.random() * 0x004400),
-      colorB: 0x4a8a3a + Math.floor(Math.random() * 0x003300),
+      yawA: rng() * Math.PI,
+      yawB: rng() * Math.PI,
+      offB: [(rng() - 0.5) * cs * 0.7, cs * 0.25, (rng() - 0.5) * cs * 0.7],
+      colorA: 0x3a7a2a + Math.floor(rng() * 0x004400),
+      colorB: 0x4a8a3a + Math.floor(rng() * 0x003300),
     });
     placed++;
   }
@@ -821,6 +855,14 @@ function createCountrysideTrees(group) {
     canopyA.instanceColor.needsUpdate = true;
     canopyB.instanceColor.needsUpdate = true;
 
+    // Task 40: addressability without per-object meshes — the InstancedMesh
+    // stays one draw call per cell/part, and instance i's id lives in a plain
+    // array on userData alongside it (mirrors items' own order exactly).
+    const ids = items.map((it) => it.id);
+    trunks.userData.ids = ids;
+    canopyA.userData.ids = ids;
+    canopyB.userData.ids = ids;
+
     const cellGroup = new THREE.Group();
     cellGroup.add(trunks, canopyA, canopyB);
     return cellGroup;
@@ -832,11 +874,12 @@ function createCountrysideTrees(group) {
     guard++;
     const [x, z] = treePoint();
     if (!clearOfWorld(x, z, 3.5)) continue;
-    const size = 0.5 + Math.random() * 1.0;
+    const size = 0.5 + rng() * 1.0;
     bushGrid.add(x, z, {
+      id: `bush-${b}`,
       x, y: getGroundHeight(x, z) + size * 0.6, z,
-      yaw: Math.random() * Math.PI, size,
-      color: 0x3a7a2a + Math.floor(Math.random() * 0x003300),
+      yaw: rng() * Math.PI, size,
+      color: 0x3a7a2a + Math.floor(rng() * 0x003300),
     });
     b++;
   }
@@ -850,6 +893,7 @@ function createCountrysideTrees(group) {
       mesh.setColorAt(i, _color.setHex(it.color));
     });
     mesh.instanceColor.needsUpdate = true;
+    mesh.userData.ids = items.map((it) => it.id);
     return mesh;
   });
 
@@ -882,7 +926,7 @@ function grassTuftGeometry() {
 const CARD_TREES = 4500;
 const CARD_BUSHES = 3200;
 
-function createCardFoliage(group) {
+function createCardFoliage(group, rng) {
   const geo = grassTuftGeometry(); // same crossed-quad shape, taller textures
 
   const boundaryStats = collectBoundaries(SCATTER);
@@ -893,10 +937,10 @@ function createCardFoliage(group) {
     boundaryLengths.push(boundaryTotal);
   }
   const foliagePoint = () => {
-    if (boundaryStats.edges.length && Math.random() < 0.72) {
+    if (boundaryStats.edges.length && rng() < 0.72) {
       let lo = 0;
       let hi = boundaryLengths.length;
-      const target = Math.random() * boundaryTotal;
+      const target = rng() * boundaryTotal;
       while (lo < hi) {
         const mid = (lo + hi) >> 1;
         if (boundaryLengths[mid] < target) lo = mid + 1;
@@ -904,21 +948,26 @@ function createCardFoliage(group) {
       }
       const edge = boundaryStats.edges[Math.min(lo, boundaryStats.edges.length - 1)];
       const length = Math.hypot(edge.b[0] - edge.a[0], edge.b[1] - edge.a[1]);
-      const t = Math.random();
-      const offset = (Math.random() - 0.5) * 9;
+      const t = rng();
+      const offset = (rng() - 0.5) * 9;
       return [
         edge.a[0] + (edge.b[0] - edge.a[0]) * t - (edge.b[1] - edge.a[1]) / length * offset,
         edge.a[1] + (edge.b[1] - edge.a[1]) * t + (edge.b[0] - edge.a[0]) / length * offset,
       ];
     }
-    return randomInScatter();
+    return randomInScatter(rng);
   };
 
   // Collect into a bucket grid instead of one map-wide InstancedMesh, so the
   // MID-only LOD ring (src/lod.js) can drop cards both close to the car (where
   // the flatness reads) and far away (past MID) instead of drawing all ~2260
   // cards every frame regardless of distance.
-  const scatter = (count, texture, roadClear, place, pointGenerator = foliagePoint) => {
+  // idPrefix names the entity kind ('billboard-tree', 'billboard-bush') so
+  // ids stay distinct from the real 3D tree/bush grids above, which own
+  // 'tree-{i}'/'bush-{i}'. Index is the placement order within this scatter's
+  // own guarded loop — stable across reloads once the point/roll sequence is
+  // seeded (rng), same as every other entity in this file.
+  const scatter = (count, texture, roadClear, place, idPrefix, pointGenerator = foliagePoint) => {
     const mat = new THREE.MeshStandardMaterial({
       map: texture,
       alphaTest: 0.35,
@@ -933,7 +982,7 @@ function createCardFoliage(group) {
       guard++;
       const [x, z] = pointGenerator();
       if (!clearOfWorld(x, z, roadClear)) continue;
-      grid.add(x, z, place(x, z));
+      grid.add(x, z, { id: `${idPrefix}-${placed}`, ...place(x, z) });
       placed++;
     }
     grid.build(group, (items) => {
@@ -944,6 +993,7 @@ function createCardFoliage(group) {
         mesh.setColorAt(i, _color.setHex(0xffffff).offsetHSL(0, 0, it.darken));
       });
       mesh.instanceColor.needsUpdate = true;
+      mesh.userData.ids = items.map((it) => it.id);
       return mesh;
     });
     return grid;
@@ -952,22 +1002,22 @@ function createCardFoliage(group) {
   // Card trees: kept a little further off the tarmac so the flatness never
   // reads from the road; the instanced 3D trees carry the close-ups.
   const treeGrid = scatter(CARD_TREES, createTreeCardTexture(), 9, (x, z) => {
-    const h = 5 + Math.random() * 6;
+    const h = 5 + rng() * 6;
     return {
       x, y: getGroundHeight(x, z) - 0.05, z,
-      yaw: Math.random() * Math.PI, sx: h * 0.85, sy: h, sz: h * 0.85,
-      darken: -(Math.random() * 0.18),
+      yaw: rng() * Math.PI, sx: h * 0.85, sy: h, sz: h * 0.85,
+      darken: -(rng() * 0.18),
     };
-  });
+  }, 'billboard-tree');
 
   const bushGrid = scatter(CARD_BUSHES, createBushCardTexture(), 5, (x, z) => {
-    const h = 1.3 + Math.random() * 1.4;
+    const h = 1.3 + rng() * 1.4;
     return {
       x, y: getGroundHeight(x, z) - 0.05, z,
-      yaw: Math.random() * Math.PI, sx: h * 2.1, sy: h, sz: h * 2.1,
-      darken: -(Math.random() * 0.15),
+      yaw: rng() * Math.PI, sx: h * 2.1, sy: h, sz: h * 2.1,
+      darken: -(rng() * 0.15),
     };
-  });
+  }, 'billboard-bush');
 
   const cropGrid = createBucketGrid();
   const baleGrid = createBucketGrid();
@@ -995,8 +1045,8 @@ function createCardFoliage(group) {
       minZ = Math.min(minZ, z); maxZ = Math.max(maxZ, z);
     }
     for (let attempt = 0; attempt < 40; attempt++) {
-      const x = minX + Math.random() * (maxX - minX);
-      const z = minZ + Math.random() * (maxZ - minZ);
+      const x = minX + rng() * (maxX - minX);
+      const z = minZ + rng() * (maxZ - minZ);
       if (inside(poly, x, z) && clearOfWorld(x, z, 5)) return [x, z];
     }
     return null;
@@ -1013,16 +1063,18 @@ function createCardFoliage(group) {
     const [cx, cz] = poly.reduce((sum, point) => [sum[0] + point[0], sum[1] + point[1]], [0, 0]).map((v) => v / poly.length);
     for (let row = -3; row <= 3 && cropCount < 9000; row++) {
       for (let step = -12; step <= 12 && cropCount < 9000; step++) {
-        const along = step * spacing + (Math.random() - 0.5) * spacing * 0.35;
-        const across = row * spacing + (Math.random() - 0.5) * spacing * 0.35;
+        const along = step * spacing + (rng() - 0.5) * spacing * 0.35;
+        const across = row * spacing + (rng() - 0.5) * spacing * 0.35;
         const x = cx + Math.cos(angle) * along - Math.sin(angle) * across;
         const z = cz + Math.sin(angle) * along + Math.cos(angle) * across;
         if (!inside(poly, x, z) || !clearOfWorld(x, z, 5)) continue;
         const h = use.key === 'meadow' ? 1.2 : use.key === 'rough' ? 0.9 : 1.35;
         cropGrid.add(x, z, {
+          id: `crop-${cropCount}`,
           x, z, y: getGroundHeight(x, z) - 0.03, yaw: angle,
           sx: use.key === 'rape' ? 1.5 : 1.15, sy: h, sz: 1.15,
           color: use.key === 'rape' ? 0xc3b83a : use.key === 'cereal' ? 0xc4a84d : 0x6e994e,
+          colorJitter: (rng() - 0.5) * 0.08,
         });
         cropCount++;
       }
@@ -1037,8 +1089,9 @@ function createCardFoliage(group) {
       const point = parcelPoint(poly);
       if (!point) continue;
       baleGrid.add(point[0], point[1], {
+        id: `bale-${baleCount}`,
         x: point[0], z: point[1], y: getGroundHeight(point[0], point[1]) + 0.74,
-        yaw: angle + (Math.random() - 0.5) * 0.12, wrapped: Math.random() < 0.12,
+        yaw: angle + (rng() - 0.5) * 0.12, wrapped: rng() < 0.12,
       });
       baleCount++;
     }
@@ -1049,9 +1102,10 @@ function createCardFoliage(group) {
     mesh.receiveShadow = true;
     items.forEach((it, index) => {
       composeAt(mesh, index, it.x, it.y, it.z, it.yaw, it.sx, it.sy, it.sz);
-      mesh.setColorAt(index, _color.setHex(it.color).offsetHSL(0, 0, (Math.random() - 0.5) * 0.08));
+      mesh.setColorAt(index, _color.setHex(it.color).offsetHSL(0, 0, it.colorJitter));
     });
     mesh.instanceColor.needsUpdate = true;
+    mesh.userData.ids = items.map((it) => it.id);
     return mesh;
   });
   baleGrid.build(group, (items) => {
@@ -1062,6 +1116,7 @@ function createCardFoliage(group) {
       const mesh = new THREE.InstancedMesh(baleGeo, material, list.length);
       mesh.castShadow = false;
       list.forEach((it, index) => composeAt(mesh, index, it.x, it.y, it.z, it.yaw, 0.75, 1.2, 0.75));
+      mesh.userData.ids = list.map((it) => it.id);
       return mesh;
     };
     const cellGroup = new THREE.Group();
@@ -1162,7 +1217,7 @@ function networkOuterRadius() {
 }
 const HILL_INNER = networkOuterRadius() + HILL_W_MAX / 2 + 80;
 
-function createDistantHills(group) {
+function createDistantHills(group, rng) {
   // Low-poly lumpy dome; flat-shaded so it reads as faceted hillside, not a ball.
   const geo = new THREE.IcosahedronGeometry(1, 1);
   const mat = new THREE.MeshStandardMaterial({
@@ -1179,6 +1234,7 @@ function createDistantHills(group) {
   // Guarded placement loop — same shape as the tree/bush scatters. The ring is
   // circular but the network is not, so a hill on a short radius in one
   // direction can still catch a long road in another; reject and retry.
+  const hillIds = [];
   let placed = 0;
   let guard = 0;
   while (placed < HILL_COUNT && guard < HILL_COUNT * 20) {
@@ -1186,29 +1242,31 @@ function createDistantHills(group) {
     // Even sweep around the ring (by placed slot, so rejections don't leave
     // gaps) with a little jitter, so the ridge overlaps into one continuous
     // silhouette rather than a dotted necklace.
-    const ang = (placed / HILL_COUNT) * Math.PI * 2 + (Math.random() - 0.5) * 0.06;
-    const r = HILL_INNER + Math.random() * 300;
+    const ang = (placed / HILL_COUNT) * Math.PI * 2 + (rng() - 0.5) * 0.06;
+    const r = HILL_INNER + rng() * 300;
     const x = Math.cos(ang) * r;
     const z = Math.sin(ang) * r;
 
-    const w = 320 + Math.random() * 420;        // wide, so neighbours overlap
-    const h = 95 + Math.random() * 150;         // low — fringe the horizon, don't tower into the dark upper sky
-    const d = 260 + Math.random() * 360;
+    const w = 320 + rng() * 420;        // wide, so neighbours overlap
+    const h = 95 + rng() * 150;         // low — fringe the horizon, don't tower into the dark upper sky
+    const d = 260 + rng() * 360;
 
     // A hill's footprint is an ellipse; approximate with its larger half-extent.
     const reach = Math.max(w, d) / 2;
     if (distanceToNetwork(x, z) < reach + 40) continue;
 
     // Sink the dome so only its upper hillside shows above the ground contour.
-    composeAt(hills, placed, x, getGroundHeight(x, z) - h * 0.40, z, Math.random() * Math.PI, w, h, d);
+    composeAt(hills, placed, x, getGroundHeight(x, z) - h * 0.40, z, rng() * Math.PI, w, h, d);
     // Deep wooded greens, kept dark + a touch desaturated so the fog haze can't
     // wash them lighter than the sky behind. Slight variation for depth.
     hills.setColorAt(placed, _color.setHex(0x3f5029).offsetHSL(
-      (Math.random() - 0.5) * 0.04, -(Math.random() * 0.14), -(Math.random() * 0.05)));
+      (rng() - 0.5) * 0.04, -(rng() * 0.14), -(rng() * 0.05)));
+    hillIds.push(`hill-${placed}`);
     placed++;
   }
   hills.count = placed;
   hills.instanceMatrix.needsUpdate = true;
   if (hills.instanceColor) hills.instanceColor.needsUpdate = true;
+  hills.userData.ids = hillIds;
   group.add(hills);
 }
